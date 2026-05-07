@@ -120,6 +120,37 @@ def test_assistant_messages_ignored():
     assert not _has(out, category="employment")
 
 
+def test_negation_blocks_positive_allergy_extraction():
+    """Pre-fix this returned allergy.peanuts because the negation regex
+    required a specific verb after 'not' that didn't include 'allergic'."""
+    out = _extract("I am not allergic to peanuts.")
+    assert not _has(out, category="allergy")
+
+
+def test_negation_blocks_positive_preference_extraction():
+    """Pre-fix this returned answer_style.concise because 'do not prefer'
+    wasn't recognised as negation."""
+    out = _extract("I do not prefer concise answers.")
+    assert not _has(out, category="answer_style")
+
+
+def test_present_pivot_overrides_earlier_past_marker():
+    """`I used to work at Stripe, now I work at Notion.` previously yielded
+    employment.previous_company=Notion because past was checked across the
+    whole text. Position-aware past detection puts Notion in the present."""
+    out = _extract("I used to work at Stripe, now I work at Notion.")
+    assert _has(out, category="employment", key="current_company", value="Notion")
+    assert not _has(out, category="employment", key="previous_company", value="Notion")
+
+
+def test_negation_does_not_break_positive_in_other_sentence():
+    """Sanity: a negated sentence being dropped must not nuke a positive
+    sentence in the same message."""
+    out = _extract("I do not prefer long answers. I work at Notion.")
+    assert _has(out, category="employment", key="current_company", value="Notion")
+    assert not _has(out, category="answer_style")
+
+
 def test_dedup_within_turn():
     out = rule_extract(
         [

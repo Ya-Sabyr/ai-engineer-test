@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -58,7 +59,10 @@ class RecallRequest(BaseModel):
     query: str = Field(..., max_length=10_000)
     session_id: str = Field(..., min_length=1, max_length=200)
     user_id: str | None = Field(None, max_length=200)
-    max_tokens: int = Field(default=1024, ge=1, le=32_000)
+    # When omitted, the endpoint substitutes settings.default_recall_budget.
+    # We use None instead of a hardcoded number so MEMORY_DEFAULT_RECALL_BUDGET
+    # is actually honored.
+    max_tokens: int | None = Field(default=None, ge=1, le=32_000)
 
 
 class Citation(BaseModel):
@@ -191,9 +195,12 @@ def create_app() -> FastAPI:
     # ---- exception handlers (never crash; always JSON 4xx/5xx) ------------
     @app.exception_handler(RequestValidationError)
     async def _validation_handler(_: Request, exc: RequestValidationError):
+        # exc.errors() may carry ctx.error = ValueError(...) (raised from our
+        # @field_validator); raw json.dumps would explode. jsonable_encoder
+        # walks the structure and stringifies non-serialisable values.
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            content={"detail": exc.errors()},
+            content={"detail": jsonable_encoder(exc.errors())},
         )
 
     @app.exception_handler(Exception)
@@ -220,7 +227,13 @@ def create_app() -> FastAPI:
         helper: Annotated[OpenAIHelper, Depends(get_helper)],
     ) -> TurnsResponse:
         # Hard ceiling on payload — protects extraction from runaway content.
-        total_chars = sum(len(m.content or "") for m in body.messages)
+        # Sum BOTH message content and the JSON-serialised metadata so a
+        # caller can't bypass the limit by stuffing data into `metadata`.
+        import json as _json
+
+        total_chars = sum(len(m.content or "") for m in body.messages) + len(
+            _json.dumps(body.metadata, ensure_ascii=False)
+        )
         if total_chars > settings.max_request_chars:
             raise HTTPException(
                 status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -249,7 +262,7 @@ def create_app() -> FastAPI:
             except Exception as e:
                 log.warning("message embedding failed: %s", e)
 
-        # Run extraction synchronously — brief allows up to 60s here.
+        # Synchronous extraction — the eval gives /turns up to 60 seconds.
         try:
             candidates = await extract(
                 settings=settings,
@@ -309,14 +322,16 @@ def create_app() -> FastAPI:
         body: RecallRequest,
         store: Annotated[MemoryStore, Depends(get_store)],
         helper: Annotated[OpenAIHelper, Depends(get_helper)],
+        settings: Annotated[Settings, Depends(get_settings)],
     ) -> RecallResponse:
+        max_tokens = body.max_tokens or settings.default_recall_budget
         result = await recall(
             store=store,
             helper=helper,
             user_id=body.user_id,
             session_id=body.session_id,
             query=body.query,
-            max_tokens=body.max_tokens,
+            max_tokens=max_tokens,
         )
         return RecallResponse(context=result.context, citations=result.citations)
 

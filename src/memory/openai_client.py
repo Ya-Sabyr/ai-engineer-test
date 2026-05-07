@@ -14,7 +14,6 @@ Two public surfaces:
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -244,16 +243,3 @@ def blob_to_vec(b: bytes | None) -> np.ndarray | None:
     if b is None:
         return None
     return np.frombuffer(b, dtype=np.float32)
-
-
-# --------------------------------------------------- async-safe convenience
-
-
-async def gather_with_concurrency(n: int, *coros):
-    sem = asyncio.Semaphore(n)
-
-    async def runner(c):
-        async with sem:
-            return await c
-
-    return await asyncio.gather(*(runner(c) for c in coros))

@@ -1,28 +1,16 @@
 """MemoryStore — the only module that talks to SQLite.
 
-Single shared aiosqlite connection (WAL handles read concurrency in-process; writes
-serialize). Schema is applied idempotently on startup.
-
-Public surface:
-
-  open / close
-  insert_turn(...)                       -- writes turns + flattened messages
-  get_turn(turn_id)
-  fts_messages(user_id, query, limit, session_id?)
-  fts_memories(user_id, query, limit)
-  list_active_memories(user_id, category?)
-  list_memories(user_id, status='all')   -- for /users/{id}/memories
-  upsert_memory(...)                     -- with supersession on key conflict
-  set_message_embedding(message_id, blob)
-  set_memory_embedding(memory_id, blob)
-  delete_session(session_id)
-  delete_user(user_id)
-
-The `Turn` / `Memory` / `MessageHit` types are simple dicts — no ORM.
+Single shared aiosqlite connection. Reads are concurrency-safe via WAL;
+writes are serialised by a per-store ``asyncio.Lock`` because aiosqlite
+multiplexes one connection across asyncio tasks and a plain ``BEGIN``
+inside a coroutine that's already inside another transaction yields
+``cannot start a transaction within a transaction``. Schema is applied
+idempotently on startup. Rows come back as plain dicts; no ORM.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from contextlib import asynccontextmanager
@@ -58,6 +46,9 @@ class MemoryStore:
     def __init__(self, database_path: str):
         self.database_path = database_path
         self._conn: aiosqlite.Connection | None = None
+        # Serialises every write transaction. Without this, two coroutines
+        # sharing the connection step on each other's BEGIN.
+        self._write_lock = asyncio.Lock()
 
     async def open(self) -> None:
         Path(self.database_path).parent.mkdir(parents=True, exist_ok=True)
@@ -131,13 +122,6 @@ class MemoryStore:
                     ),
                 )
         return turn_id, message_ids
-
-    async def get_turn(self, turn_id: str) -> dict[str, Any] | None:
-        async with self.conn.execute(
-            "SELECT * FROM turns WHERE id = ?", (turn_id,)
-        ) as cur:
-            row = await cur.fetchone()
-        return _row_to_dict(row)
 
     async def upsert_memory(
         self,
@@ -256,22 +240,6 @@ class MemoryStore:
             rows = await cur.fetchall()
         return _rows_to_dicts(rows)
 
-    async def fts_memories(
-        self, user_id: str | None, query: str, *, limit: int = 30
-    ) -> list[dict[str, Any]]:
-        q = _fts_sanitize(query)
-        if not q:
-            return []
-        sql = (
-            "SELECT m.*, bm25(memories_fts) AS rank "
-            "FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid "
-            "WHERE memories_fts MATCH ? AND m.user_id IS ? "
-            "ORDER BY rank ASC LIMIT ?"
-        )
-        async with self.conn.execute(sql, (q, user_id, limit)) as cur:
-            rows = await cur.fetchall()
-        return _rows_to_dicts(rows)
-
     async def fts_messages(
         self,
         user_id: str | None,
@@ -342,6 +310,13 @@ class MemoryStore:
 
     async def delete_session(self, session_id: str) -> None:
         async with self._tx():
+            async with self.conn.execute(
+                "SELECT id, active, supersedes FROM memories "
+                "WHERE source_session = ? OR session_id = ?",
+                (session_id, session_id),
+            ) as cur:
+                deleting = _rows_to_dicts(await cur.fetchall())
+            await self._repair_supersession_for_delete(deleting)
             await self.conn.execute(
                 "DELETE FROM memories WHERE source_session = ? OR session_id = ?",
                 (session_id, session_id),
@@ -351,8 +326,61 @@ class MemoryStore:
 
     async def delete_user(self, user_id: str) -> None:
         async with self._tx():
+            # All of this user's memories are about to disappear. No chain
+            # repair to do — but defensively NULL out any cross-user
+            # `supersedes` pointers (shouldn't exist by design, but
+            # belt-and-suspenders against schema variants without
+            # ON DELETE SET NULL).
+            await self.conn.execute(
+                "UPDATE memories SET supersedes = NULL "
+                "WHERE supersedes IN (SELECT id FROM memories WHERE user_id = ?)",
+                (user_id,),
+            )
             await self.conn.execute("DELETE FROM memories WHERE user_id = ?", (user_id,))
             await self.conn.execute("DELETE FROM turns WHERE user_id = ?", (user_id,))
+
+    async def _repair_supersession_for_delete(
+        self, deleting: list[dict[str, Any]]
+    ) -> None:
+        """Pre-delete chain repair.
+
+        Two jobs:
+
+          1. For each active memory being deleted, walk back through
+             `supersedes` (skipping any other memories that are also being
+             deleted in this batch) to find the first SURVIVING ancestor.
+             If one exists, mark it `active=1` so the user is not left
+             with no current fact in that (category, key) slot.
+
+          2. NULL out any surviving row whose `supersedes` points at one
+             of the deleted memories. This is what `ON DELETE SET NULL`
+             would do; we do it explicitly so the behaviour is identical
+             on legacy DB files where the FK action wasn't yet declared.
+        """
+        if not deleting:
+            return
+
+        by_id = {r["id"]: r for r in deleting}
+        now = _now_iso()
+
+        for r in deleting:
+            if not r["active"]:
+                continue
+            cursor = r.get("supersedes")
+            while cursor and cursor in by_id:
+                cursor = by_id[cursor].get("supersedes")
+            if cursor:
+                await self.conn.execute(
+                    "UPDATE memories SET active = 1, updated_at = ? WHERE id = ?",
+                    (now, cursor),
+                )
+
+        placeholders = ",".join("?" * len(by_id))
+        await self.conn.execute(
+            f"UPDATE memories SET supersedes = NULL, updated_at = ? "
+            f"WHERE supersedes IN ({placeholders})",
+            (now, *by_id.keys()),
+        )
 
     # ------------------------------------------------------------------ helpers
 
@@ -391,16 +419,18 @@ class MemoryStore:
 
     @asynccontextmanager
     async def _tx(self):
-        try:
-            await self.conn.execute("BEGIN")
-            yield
-            await self.conn.commit()
-        except Exception:
-            await self.conn.rollback()
-            raise
-
-
-_FTS_RESERVED = '"():*-^'
+        # Hold the write lock for the entire transaction so two concurrent
+        # /turns can't overlap their BEGIN..COMMIT. Without this, asyncio
+        # task interleaving on a shared aiosqlite connection produces
+        # "cannot start a transaction within a transaction".
+        async with self._write_lock:
+            try:
+                await self.conn.execute("BEGIN")
+                yield
+                await self.conn.commit()
+            except Exception:
+                await self.conn.rollback()
+                raise
 
 
 def _fts_sanitize(query: str) -> str:

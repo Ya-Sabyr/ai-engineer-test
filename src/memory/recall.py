@@ -1,22 +1,21 @@
 """Recall — query analysis + scoring + budgeted assembly.
 
-v3 — full hybrid scoring:
+Pipeline:
 
   1. Analyze query → intent category (employment | location | pet | dietary |
-     allergy | preference | history | open) + meaningful tokens.
+     allergy | preference | history | open) + meaningful tokens. Optional
+     query embedding if the LLM helper is enabled.
   2. Pull active + superseded structured memories for the user.
-  3. Pull FTS-message hits (cross-session by default for the same user).
-  4. Score every candidate with a heuristic blend (see _score_memory /
-     _score_message). Memory wins by default; off-topic queries get the empty
-     result. Recency decays smoothly.
-  5. Assemble under max_tokens with tiktoken (cl100k_base). Priority order is
-     explicit and documented in the README:
+  3. Pull FTS message hits (cross-session by default for the same user).
+     Drop messages whose surface text is hypothetical / corrective /
+     third-party (`extractor.is_low_signal_for_recall`).
+  4. Score every candidate with a heuristic blend — see `_score_memory` /
+     `_score_message`. Off-topic queries land below the score floor and
+     return an empty context. Recency decays smoothly.
+  5. Assemble under `max_tokens` with tiktoken (cl100k_base). Priority order:
         Active facts (intent-matching first) ▶ history (only if asked) ▶ FTS
-     We always reserve at least 50 tokens of headroom to stay under the
-     declared budget.
-
-LLM extraction (v4) and multi-hop sub-query decomposition (v5) layer on top of
-this; the scoring scaffold is designed to absorb both without a rewrite.
+     The README documents this priority decision; a 50-token buffer keeps
+     us under budget.
 """
 
 from __future__ import annotations
@@ -30,6 +29,7 @@ from typing import Any
 import numpy as np
 import tiktoken
 
+from memory.extractor import is_low_signal_for_recall
 from memory.openai_client import blob_to_vec
 from memory.store import MemoryStore
 
@@ -52,8 +52,12 @@ _CATEGORY_HINTS: dict[str, set[str]] = {
         "title", "occupation", "industry",
     },
     "location": {
+        # Hint words that carry location semantics. "where" is deliberately
+        # NOT here — it's a question word that often appears alongside
+        # other intents (e.g. "where did the user previously WORK?" should
+        # route to employment, not location).
         "live", "lives", "lived", "living", "city", "cities", "country",
-        "where", "located", "location", "based", "reside", "resides",
+        "located", "location", "based", "reside", "resides",
         "residence", "address", "moved", "move", "neighborhood",
     },
     "pet": {
@@ -115,7 +119,7 @@ def _detect_intents(query: str) -> set[str]:
     """Return the set of category names whose hint words appear in the query.
 
     A query can have multiple intents — "Where does the dog owner live?" hits
-    both 'pet' and 'location'. v5 uses this for sub-query routing.
+    both 'pet' and 'location'.
     """
     q = query.lower()
     raw = set(re.findall(r"[A-Za-z][A-Za-z0-9'\-]+", q))
@@ -147,49 +151,10 @@ def _token_matches_haystack(token: str, haystack: str) -> bool:
     return False
 
 
-_CORRECTION_HINT = re.compile(
-    r"\b(actually,?\s+i\s+meant|sorry,?\s+i\s+meant|i\s+meant|wait,?\s+i\s+meant|"
-    r"not\s+(?:as|at|a)\s+\w)",
-    re.IGNORECASE,
-)
-
-# Hypothetical / counterfactual markers — same set the extractor uses to skip
-# rule-based extraction. We also filter FTS hits that contain these so the
-# raw message text doesn't leak into recall after the extractor correctly
-# refused to make memory of it.
-_HYPOTHETICAL_HINT = re.compile(
-    r"\b(if\s+i\s+(?:had|could|were|was|would|got|owned|lived|worked|knew)|"
-    r"i\s+would\s+(?:have|like|love|buy|move|get|name|choose)|"
-    r"i'?d\s+(?:have|like|love|buy|move|get|name|choose|reach|name\s+it|live)|"
-    r"hypothetically|fictional(?:\s+thought\s+experiment)?|"
-    r"thought\s+experiment|imagine\s+if|"
-    r"i\s+(?:do\s+not|don'?t|am\s+not|'?m\s+not)\s+(?:have|own))",
-    re.IGNORECASE,
-)
-
-# Third-party referent markers — message clearly about someone else.
-_THIRD_PARTY_HINT = re.compile(
-    r"\b(?:my|the)\s+(?:friend|colleague|coworker|cousin|neighbor|boss|"
-    r"acquaintance|classmate|teammate|roommate)\s+[A-Z]\w+\s+(?:just\s+)?"
-    r"(?:got|joined|started|moved|lives|works|is|has|loves)",
-    re.IGNORECASE,
-)
-
-
-def _is_low_signal_for_recall(content: str) -> bool:
-    """Return True for messages whose surface text would be misleading if
-    surfaced as conversational context — corrections (where the corrected
-    phrase still appears), hypotheticals, and third-party-subject sentences.
-
-    The extractor already refuses to make memory of these. This is the
-    matching recall-side filter so the raw text doesn't bypass the
-    structured-memory layer.
-    """
-    return bool(
-        _CORRECTION_HINT.search(content)
-        or _HYPOTHETICAL_HINT.search(content)
-        or _THIRD_PARTY_HINT.search(content)
-    )
+# `is_low_signal_for_recall` is imported from `extractor.py` — single source
+# of truth for the hypothetical / negation / correction / third-party
+# patterns. When the extractor refuses to make memory of a sentence, the
+# matching FTS message gets dropped from recall by the same predicate.
 
 
 # ------------------------------------------------------------ result holder
@@ -264,17 +229,21 @@ def _score_memory(
             cos = _cosine(query_emb, mem_vec)
     semantic_hit = cos >= 0.40
 
-    score = 0.0
+    relevance_hit = intent_hit or token_hit or semantic_hit
+
     if m["active"]:
-        if intent_hit or token_hit or open_query or semantic_hit:
-            score += 3.0
+        if not (relevance_hit or open_query):
+            # No signal that this memory matches the query — drop below floor.
+            return 0.0
+        score = 3.0
     else:
-        # Superseded memory — only relevant when caller asked about history.
-        if wants_history:
-            if intent_hit or token_hit or semantic_hit:
-                score += 2.0
-        else:
-            score -= 2.0
+        # Superseded memory. Even with a history-intent query, we MUST require
+        # a relevance signal — otherwise unrelated old facts surface for any
+        # `previously` query (e.g. asking about past employment lights up old
+        # location/pet memories on confidence + recency alone).
+        if not wants_history or not relevance_hit:
+            return 0.0
+        score = 2.0
 
     if intent_hit:
         score += 2.0
@@ -416,38 +385,35 @@ async def recall(
             wants_history=wants_history, open_query=open_query,
             query_emb=query_emb,
         )
+        if s < _MIN_MEMORY_SCORE:
+            continue
         if m["active"]:
-            if s >= _MIN_MEMORY_SCORE:
-                scored_active.append((s, m))
-        else:
-            if wants_history and s + 2.0 >= _MIN_MEMORY_SCORE:  # undo the active penalty for sort
-                scored_past.append((s, m))
+            scored_active.append((s, m))
+        elif wants_history:
+            scored_past.append((s, m))
 
     scored_active.sort(key=lambda x: x[0], reverse=True)
     scored_past.sort(key=lambda x: x[0], reverse=True)
 
-    # FTS over messages — run if there are meaningful tokens OR if we have a
-    # query embedding (semantic recall on no-overlap paraphrasings).
+    # FTS over messages — only run if the query has meaningful tokens. The
+    # original code attempted a "semantic-only" fallback (scan all recent
+    # messages then rerank by cosine), but `search_messages(query="", ...)`
+    # short-circuits to [] for empty sanitized queries, making the branch
+    # dead. Removing it keeps recall predictable; a real recent-messages
+    # cursor would need its own store method, mocked-embedding tests, and a
+    # tight bound on candidate count — deferred.
     fts_hits: list[dict[str, Any]] = []
-    if q_tokens or query_emb is not None:
+    if q_tokens:
         raw = await store.fts_messages(
             user_id, query, limit=20, session_id=session_id,
             cross_session=user_id is not None,
         )
-        # If we have a query embedding and FTS missed everything (no token
-        # overlap at all), fall back to scanning the user's recent messages
-        # and reranking by cosine.
-        if query_emb is not None and not raw and user_id is not None:
-            recent = await store.search_messages(
-                query="", user_id=user_id, session_id=None, limit=0,
-            )
-            raw = recent  # may still be empty
         # filter messages whose surface text would mislead recall — corrections,
         # hypotheticals, third-party subjects.
         cleaned: list[dict[str, Any]] = []
         for h in raw:
             content = h.get("content") or ""
-            if _is_low_signal_for_recall(content):
+            if is_low_signal_for_recall(content):
                 continue
             cleaned.append(h)
         scored_msgs = [

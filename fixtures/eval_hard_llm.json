@@ -1,6 +1,6 @@
 {
   "base_url": "http://127.0.0.1:8080",
-  "overall": 0.9090909090909091,
+  "overall": 0.8863636363636364,
   "per_axis": {
     "fact-evolution-multi-step": 0.875,
     "personal-fact": 1.0,
@@ -11,26 +11,26 @@
     "hypothetical-resistance": 0.5,
     "correction-handling": 1.0,
     "long-turn-extraction": 1.0,
-    "implicit-fact": 1.0,
+    "implicit-fact": 0.8333333333333334,
     "budget-respected": 1.0,
     "noise-resistance": 1.0,
     "multi-hop-implicit": 1.0,
     "preference": 1.0
   },
-  "active_memories": 62,
-  "superseded_memories": 4,
+  "active_memories": 61,
+  "superseded_memories": 7,
   "per_user_memory_counts": {
     "casey": {
-      "active": 26,
-      "superseded": 0
+      "active": 27,
+      "superseded": 1
     },
     "morgan": {
       "active": 27,
-      "superseded": 2
+      "superseded": 3
     },
     "riley": {
-      "active": 9,
-      "superseded": 2
+      "active": 7,
+      "superseded": 3
     }
   },
   "probes": [
@@ -121,8 +121,8 @@
     {
       "id": "h15-long-turn-hobbies",
       "axis": "implicit-fact",
-      "score": 1.0,
-      "note": "ok"
+      "score": 0.5,
+      "note": "missing ['running']"
     },
     {
       "id": "h16-implicit-marathon-result",
@@ -140,7 +140,7 @@
       "id": "h18-tight-budget-rich-user",
       "axis": "budget-respected",
       "score": 1.0,
-      "note": "ok (~157 tok \u2264 400)"
+      "note": "ok (~156 tok \u2264 400)"
     },
     {
       "id": "h19-noise-cold-topic",

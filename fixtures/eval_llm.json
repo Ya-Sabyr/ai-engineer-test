@@ -16,12 +16,12 @@
     "budget-respected": 1.0,
     "paraphrase": 1.0
   },
-  "active_memories": 22,
-  "superseded_memories": 6,
+  "active_memories": 24,
+  "superseded_memories": 5,
   "per_user_memory_counts": {
     "alex": {
-      "active": 15,
-      "superseded": 6
+      "active": 17,
+      "superseded": 5
     },
     "jordan": {
       "active": 0,

@@ -53,7 +53,10 @@ CREATE TABLE IF NOT EXISTS memories (
     source_session  TEXT,
     source_turn     TEXT REFERENCES turns(id) ON DELETE SET NULL,
     active          INTEGER NOT NULL DEFAULT 1,
-    supersedes      TEXT REFERENCES memories(id),
+    -- ON DELETE SET NULL so deleting a superseded ancestor doesn't cascade
+    -- into a FK violation on the active row that points at it. Chain repair
+    -- (re-promoting the prior memory to active) is handled in the store.
+    supersedes      TEXT REFERENCES memories(id) ON DELETE SET NULL,
     embedding       BLOB,
     created_at      TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at      TEXT NOT NULL DEFAULT (datetime('now'))

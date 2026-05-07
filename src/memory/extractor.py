@@ -1,8 +1,6 @@
 """Memory extraction.
 
-v2: deterministic rule-based extractor. Regex/template patterns for the high-precision
-facts the brief explicitly lists — employment, location, pet, dietary, allergy,
-preference, correction. Each rule returns one or more memory candidates of shape:
+Two stages, both produce a list of memory candidates of shape:
 
     {
       "type": "fact" | "preference" | "opinion" | "event",
@@ -11,18 +9,24 @@ preference, correction. Each rule returns one or more memory candidates of shape
       "value": str,
       "summary": str | None,
       "confidence": float,
-      "source": "inferred_rule",
+      "source": "inferred_rule" | "inferred_llm",
       "evidence_message_ids": list[str],
     }
 
-LLM extraction is added in v4 (`llm_extract`); the orchestrator below merges rule
-findings first (deterministic > inferred) and falls back to the LLM for anything
-not matched.
+  - `rule_extract` — deterministic regex/template patterns for the high-
+    precision facts (employment, location, pet, dietary, allergy, preference,
+    correction). Sentences containing hypothetical / negation / third-party
+    markers are skipped before any rule fires.
+  - `llm_extract` — JSON-mode call to the configured chat model. Optional —
+    short-circuits to `[]` when the helper is disabled or the call fails.
 
-Negation / temporal markers ("used to", "previously", "no longer") are detected
-and flip the candidate's `value` into the "previous_*" key when relevant. This
-lets the supersedes-chain reflect history without needing a separate corrections
-endpoint.
+`extract` runs the rule pass; if the LLM helper is enabled, it runs that too
+and merges rules-first (deterministic > inferred). Past-tense markers ("used
+to", "previously") flip a candidate's key to "previous_*" so the supersede
+chain reflects history.
+
+`is_low_signal_for_recall` is exported for `recall.py` to reuse the same
+predicates — same patterns, single source of truth.
 """
 
 from __future__ import annotations
@@ -72,11 +76,17 @@ _HYPOTHETICAL = re.compile(
     _RX_FLAGS,
 )
 
-# Strong explicit negation — "I do not have a dog", "I don't have any pets",
-# "I'm not a dog person". These should suppress positive extraction in the
-# same sentence even when a positive trigger word ("dog") follows.
+# Strong explicit negation. The original version required a specific verb
+# ("have", "own", "live", "work", "like") after the negation, which let
+# "I am not allergic to peanuts" through as a positive allergy and
+# "I do not prefer concise answers" as a positive preference. Dropping the
+# verb constraint catches both. Negative-preference statements like "I am
+# NOT a morning person" are also dropped here — the LLM extractor (when
+# enabled) is the one that captures them as `preference.X = false`.
 _NEGATION = re.compile(
-    r"\bi\s+(?:do\s+not|don'?t|am\s+not|'?m\s+not)\s+(?:have|own|live|work|like)",
+    r"\b(?:i\s+(?:do\s+not|don'?t|am\s+not|'?m\s+not|cannot|can'?t|"
+    r"have\s+not|haven'?t|will\s+not|won'?t|never)|"
+    r"i'?m\s+not)\b",
     _RX_FLAGS,
 )
 
@@ -96,12 +106,59 @@ _THIRD_PARTY_SUBJECT = re.compile(
 )
 
 
+def is_low_signal_for_recall(content: str) -> bool:
+    """Predicate shared with recall.py.
+
+    True for messages whose surface text would be misleading if surfaced as
+    conversational context: corrections (where the corrected phrase still
+    appears), hypotheticals/counterfactuals, explicit negations, and
+    sentences clearly about a third party. `extractor` uses these same
+    patterns to decide what NOT to extract; recall uses this helper to
+    decide what NOT to surface as raw FTS context. One set of regexes,
+    same answer in both directions.
+    """
+    return bool(
+        _CORRECTION.search(content)
+        or _HYPOTHETICAL.search(content)
+        or _NEGATION.search(content)
+        or _THIRD_PARTY_SUBJECT.search(content)
+    )
+
+
 def _norm(s: str) -> str:
     return " ".join(s.strip().split())
 
 
+_PRESENT_PIVOT = re.compile(
+    r"\b(now|currently|today|these\s+days|right\s+now|nowadays|at\s+the\s+moment|these\s+last)\b",
+    _RX_FLAGS,
+)
+
+
 def _has_past(text: str) -> bool:
+    """Treat the whole text as 'past'. Used by rules where the match position
+    is unknown (pet, dietary). For employment/location which iterate matches,
+    use ``_is_past_at`` so 'I used to work at Stripe, now I work at Notion'
+    correctly classifies the second clause as present.
+    """
     return bool(_PAST_MARKERS.search(text))
+
+
+def _is_past_at(text: str, match_start: int) -> bool:
+    """True iff a past marker appears before ``match_start`` AND no
+    present-tense pivot ('now', 'currently', 'today', ...) interrupts
+    between that past marker and the match.
+    """
+    pre = text[:match_start]
+    last_past = -1
+    for m in _PAST_MARKERS.finditer(pre):
+        last_past = m.end()
+    if last_past < 0:
+        return False
+    # If a present pivot appears after the past marker but before the match,
+    # the match is in the present clause.
+    middle = text[last_past:match_start]
+    return _PRESENT_PIVOT.search(middle) is None
 
 
 def _is_correction(text: str) -> bool:
@@ -121,7 +178,6 @@ def _rule_employment(text: str) -> list[dict[str, Any]]:
       "I'm a Product Manager at Notion"
     """
     out: list[dict[str, Any]] = []
-    past = _has_past(text)
 
     # "[just] (joined|started|am at|work at|am working at) <Company>" with optional " as a <role>"
     pat1 = re.compile(
@@ -137,6 +193,7 @@ def _rule_employment(text: str) -> list[dict[str, Any]]:
         role = _clean_role(m.group("role")) if m.group("role") else None
         if not company:
             continue
+        past = _is_past_at(text, m.start())
         out.append(_emp(company, past))
         if role:
             out.append(_emp_role(role, past))
@@ -151,6 +208,7 @@ def _rule_employment(text: str) -> list[dict[str, Any]]:
     for m in pat2.finditer(text):
         role = _clean_role(m.group("role"))
         company = _clean_proper(m.group("company"))
+        past = _is_past_at(text, m.start())
         if company:
             out.append(_emp(company, past))
         if role:
@@ -165,6 +223,7 @@ def _rule_employment(text: str) -> list[dict[str, Any]]:
     for m in pat3.finditer(text):
         role = _clean_role(m.group("role"))
         if role:
+            past = _is_past_at(text, m.start())
             out.append(_emp_role(role, past))
 
     return out
@@ -247,12 +306,11 @@ def _rule_location(text: str) -> list[dict[str, Any]]:
         r"(?=[\.\,\!\?\;\:]|\s+(?:in\s+[A-Z]|with|and|because)|$)",
         _RX_FLAGS,
     )
-    past = _has_past(text)
     for m in pat_live.finditer(text):
         city = _clean_proper(m.group("city"))
         if not city:
             continue
-        if past:
+        if _is_past_at(text, m.start()):
             out.append(_loc("previous_city", city, summary=f"Previously lived in {city}"))
         else:
             out.append(_loc("current_city", city, summary=f"Currently lives in {city}"))
@@ -453,14 +511,13 @@ def _rule_correction(text: str) -> list[dict[str, Any]]:
                 _emp_role(_clean_role(role_at.group("role")), past=False)
                 | {"confidence": 0.95, "source": "inferred_rule"}
             )
-        # else: leave the generic correction signal; the LLM pass (v4) handles it.
+        # else: leave the generic correction signal; LLM extraction handles it.
     return out
 
 
 # ---------------------------------------------------------------- normalisers
 
 
-_TITLE_TOKEN = re.compile(r"^[A-Z][\w&'\-\.]*$")
 _ROLE_BAD_TOKENS = {
     "for", "in", "on", "at", "with", "by", "to", "from", "and", "or",
     "but", "if", "the", "a", "an", "least", "most", "about", "another",
@@ -625,23 +682,23 @@ _LLM_SYSTEM_PROMPT = (
     "user explicitly says it's a thought experiment.\n"
     "  - Sarcasm, jokes, rhetorical questions, complaints framed as praise.\n"
     "  - Facts about OTHER people: \"My friend Sarah just joined Stripe\" — "
-    "Sarah's job is not the user's job. Same for partners, siblings, colleagues, "
-    "neighbors, etc. Only extract a third-party fact when the relationship "
-    "itself is the durable fact (e.g. \"my partner Lin\" → relationship.partner "
-    "= Lin).\n"
-    "  - Transient or one-off wishes (\"I wish it were Friday\", \"I'd love a "
-    "vacation\").\n"
+    "Sarah's job is not the user's job. Same for siblings, colleagues, "
+    "neighbors. Household relations (partner, spouse, parent, kid) MAY carry "
+    "durable household-level facts: \"my partner Lin is allergic to cats\" → "
+    "household.allergy = cats / relationship.partner = Lin.\n"
+    "  - Transient or one-off wishes (\"I wish it were Friday\").\n"
     "  - Emotional outbursts.\n"
-    "  - Plans the user explicitly said they will NOT do (\"probably never\", "
-    "\"I do not have a dog\", \"I am NOT a morning person\" — this last one IS "
-    "a preference, capture it as such).\n\n"
+    "  - Plans the user explicitly said they will NOT do. \"I do not have a "
+    "dog\" → no pet memory. \"I am NOT a morning person\" → IS a preference, "
+    "capture as preference.morning_person = false.\n\n"
     "DO EXTRACT (these are durable):\n"
     "  - Personal facts: name, employer, role, city, neighborhood, family, "
     "pets, languages, fitness goals.\n"
     "  - Preferences: communication style, dietary, allergies, format.\n"
     "  - Opinions: stable views on topics, especially when user says \"I think\", "
-    "\"my take is\", \"I love/hate X\". When opinions evolve over multiple "
-    "turns, set supersedes_hint=\"refines\".\n"
+    "\"my take is\", \"I love/hate X\". When the user updates an earlier opinion "
+    "or fact, the consolidator detects this from a (category, key) collision — "
+    "you don't need to flag it explicitly.\n"
     "  - Events / completed milestones: \"ran a 3:42 marathon\", \"got promoted\".\n\n"
     "Respond as STRICT JSON (no prose, no code fence). Schema:\n"
     "  {\"candidates\": [\n"
@@ -660,10 +717,7 @@ _LLM_SYSTEM_PROMPT = (
     "an agent's context block,\n"
     "      \"confidence\": 0.0..1.0,\n"
     "      \"evidence_message_indices\": list of integer indices into the input "
-    "messages array,\n"
-    "      \"supersedes_hint\": \"contradicts\" (replaces an earlier claim), "
-    "\"refines\" (evolves an earlier claim — common for opinions), \"confirms\" "
-    "(re-states), \"new\" (new slot)\n"
+    "messages array\n"
     "    }\n"
     "  ]}\n"
     "Return {\"candidates\": []} when nothing is worth remembering."
@@ -716,7 +770,6 @@ def _validate_llm_candidate(c: Any) -> dict[str, Any] | None:
         "confidence": confidence,
         "source": "inferred_llm",
         "evidence_message_indices": [i for i in indices if isinstance(i, int)],
-        "supersedes_hint": (c.get("supersedes_hint") or "new"),
     }
 
 

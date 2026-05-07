@@ -1,7 +1,15 @@
-"""Settings — one BaseSettings, env-driven, MEMORY_ prefix."""
+"""Settings — env-driven configuration.
+
+Most variables use the MEMORY_ prefix (e.g. MEMORY_DATABASE_PATH). The two
+exceptions are conventional names that any LLM-using process is likely to
+already export — `OPENAI_API_KEY` and `AZURE_OPENAI_*`. We accept those as
+fallbacks so the service can pick up an existing shell environment without
+re-renaming everything to MEMORY_*.
+"""
 
 from __future__ import annotations
 
+from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,24 +20,38 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        populate_by_name=True,
     )
 
     database_path: str = "./data/memory.db"
 
-    # OpenAI / Azure OpenAI. The service supports both:
-    #   - Plain OpenAI: set MEMORY_OPENAI_API_KEY (and optional model overrides).
-    #   - Azure OpenAI: ALSO set MEMORY_AZURE_ENDPOINT + MEMORY_AZURE_API_VERSION;
-    #     the helper uses AsyncAzureOpenAI and the model strings are deployment names.
-    openai_api_key: str | None = None
+    # OpenAI / Azure OpenAI. Plain OpenAI: set OPENAI_API_KEY (or
+    # MEMORY_OPENAI_API_KEY) — both are read. Azure: set those plus the two
+    # AZURE_* fields below, and the helper switches to AsyncAzureOpenAI.
+    openai_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("MEMORY_OPENAI_API_KEY", "OPENAI_API_KEY"),
+    )
     extraction_model: str = "gpt-4o-mini"
     embedding_model: str | None = "text-embedding-3-small"
-    azure_endpoint: str | None = None         # e.g. https://example.openai.azure.com/
-    azure_api_version: str | None = None      # e.g. 2025-01-01-preview
+    azure_endpoint: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("MEMORY_AZURE_ENDPOINT", "AZURE_OPENAI_ENDPOINT"),
+    )
+    azure_api_version: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "MEMORY_AZURE_API_VERSION", "AZURE_OPENAI_API_VERSION", "OPENAI_API_VERSION",
+        ),
+    )
 
     default_recall_budget: int = 1024
     auth_token: str | None = None
     log_level: str = "INFO"
-    # Hard cap on /turns body content size (sum of message contents) before we 413.
+    # Hard cap on /turns body content size (sum of every message's content
+    # PLUS the JSON-serialised metadata) before we 413. Keeping metadata in
+    # the budget is what stops a caller from tunnelling arbitrary payloads
+    # through the metadata field.
     max_request_chars: int = 200_000
 
 

@@ -1,6 +1,6 @@
 {
   "base_url": "http://127.0.0.1:8080",
-  "overall": 0.75,
+  "overall": 0.7272727272727273,
   "per_axis": {
     "fact-evolution-multi-step": 0.875,
     "personal-fact": 0.75,
@@ -15,7 +15,7 @@
     "budget-respected": 1.0,
     "noise-resistance": 1.0,
     "multi-hop-implicit": 1.0,
-    "preference": 1.0
+    "preference": 0.5
   },
   "active_memories": 7,
   "superseded_memories": 1,
@@ -163,8 +163,8 @@
     {
       "id": "h22-preference-format",
       "axis": "preference",
-      "score": 1.0,
-      "note": "ok"
+      "score": 0.5,
+      "note": "missing ['bullet']"
     }
   ]
 }
