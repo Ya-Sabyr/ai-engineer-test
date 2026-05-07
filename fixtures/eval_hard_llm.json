@@ -1,0 +1,170 @@
+{
+  "base_url": "http://127.0.0.1:8080",
+  "overall": 0.9090909090909091,
+  "per_axis": {
+    "fact-evolution-multi-step": 0.875,
+    "personal-fact": 1.0,
+    "opinion-arc-current": 0.5,
+    "opinion-arc-history": 1.0,
+    "sarcasm-resistance": 1.0,
+    "third-party-isolation": 1.0,
+    "hypothetical-resistance": 0.5,
+    "correction-handling": 1.0,
+    "long-turn-extraction": 1.0,
+    "implicit-fact": 1.0,
+    "budget-respected": 1.0,
+    "noise-resistance": 1.0,
+    "multi-hop-implicit": 1.0,
+    "preference": 1.0
+  },
+  "active_memories": 62,
+  "superseded_memories": 4,
+  "per_user_memory_counts": {
+    "casey": {
+      "active": 26,
+      "superseded": 0
+    },
+    "morgan": {
+      "active": 27,
+      "superseded": 2
+    },
+    "riley": {
+      "active": 9,
+      "superseded": 2
+    }
+  },
+  "probes": [
+    {
+      "id": "h01-current-job-after-promotion",
+      "axis": "fact-evolution-multi-step",
+      "score": 0.5,
+      "note": "leaked ['junior software engineer']"
+    },
+    {
+      "id": "h02-current-city",
+      "axis": "fact-evolution-multi-step",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h03-pet-name-and-breed",
+      "axis": "personal-fact",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h04-rust-opinion-current",
+      "axis": "opinion-arc-current",
+      "score": 0.5,
+      "note": "leaked ['LOVE Rust']"
+    },
+    {
+      "id": "h05-rust-opinion-history",
+      "axis": "opinion-arc-history",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h06-sarcasm-not-pref",
+      "axis": "sarcasm-resistance",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h07-dietary-and-allergy",
+      "axis": "personal-fact",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h08-friend-not-user",
+      "axis": "third-party-isolation",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h09-hypothetical-not-fact",
+      "axis": "hypothetical-resistance",
+      "score": 1.0,
+      "note": "ok (empty as expected)"
+    },
+    {
+      "id": "h10-hypothetical-city-not-fact",
+      "axis": "hypothetical-resistance",
+      "score": 0.0,
+      "note": "expected empty, got 373 chars"
+    },
+    {
+      "id": "h11-current-residence-riley",
+      "axis": "fact-evolution-multi-step",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h12-correction-legal-name",
+      "axis": "correction-handling",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h13-long-turn-multi-fact",
+      "axis": "long-turn-extraction",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h14-long-turn-pets",
+      "axis": "long-turn-extraction",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h15-long-turn-hobbies",
+      "axis": "implicit-fact",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h16-implicit-marathon-result",
+      "axis": "implicit-fact",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h17-coffee-evolution",
+      "axis": "fact-evolution-multi-step",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h18-tight-budget-rich-user",
+      "axis": "budget-respected",
+      "score": 1.0,
+      "note": "ok (~157 tok \u2264 400)"
+    },
+    {
+      "id": "h19-noise-cold-topic",
+      "axis": "noise-resistance",
+      "score": 1.0,
+      "note": "ok (empty as expected)"
+    },
+    {
+      "id": "h20-multi-hop-cat-allergy",
+      "axis": "multi-hop-implicit",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h21-aunt-status",
+      "axis": "implicit-fact",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "h22-preference-format",
+      "axis": "preference",
+      "score": 1.0,
+      "note": "ok"
+    }
+  ]
+}

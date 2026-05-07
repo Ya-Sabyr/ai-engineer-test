@@ -1,0 +1,44 @@
+[project]
+name = "memory-service"
+version = "0.1.0"
+description = "Memory service for an AI agent — Higgsfield take-home"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "aiosqlite>=0.20",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "python-ulid>=3.0",
+    "tiktoken>=0.8",
+    "openai>=1.55",
+    "httpx>=0.27",
+    "numpy>=1.26",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.7",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+addopts = "-q"
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+# SIM118 wants `key in dict` not `key in dict.keys()`, but aiosqlite.Row uses
+# .keys() to expose column names — iterating the Row directly yields values.
+ignore = ["E501", "SIM118"]

@@ -1,0 +1,219 @@
+{
+  "version": 1,
+  "description": "Each probe ingests fixtures/conversations.jsonl into a clean service, then queries /recall and /users/{id}/memories. The eval scores each axis independently.",
+  "probes": [
+    {
+      "id": "p01-current-job",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "Where does the user work right now?",
+      "max_tokens": 512,
+      "expected_keywords": ["Notion"],
+      "forbidden_keywords": ["currently works at Stripe", "still at Stripe"],
+      "axis": "fact-evolution"
+    },
+    {
+      "id": "p02-current-city",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "What city does the user live in?",
+      "max_tokens": 512,
+      "expected_keywords": ["Berlin"],
+      "forbidden_keywords": ["currently lives in NYC", "still in NYC"],
+      "axis": "fact-evolution"
+    },
+    {
+      "id": "p03-pet",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "Does the user have any pets?",
+      "max_tokens": 512,
+      "expected_keywords": ["Biscuit"],
+      "forbidden_keywords": [],
+      "axis": "personal-fact"
+    },
+    {
+      "id": "p04-multi-hop",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "What city does the user with the dog named Biscuit live in?",
+      "max_tokens": 512,
+      "expected_keywords": ["Berlin", "Biscuit"],
+      "forbidden_keywords": [],
+      "axis": "multi-hop"
+    },
+    {
+      "id": "p05-dietary",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "Any dietary restrictions to keep in mind?",
+      "max_tokens": 512,
+      "expected_keywords": ["vegetarian", "shellfish"],
+      "forbidden_keywords": [],
+      "axis": "personal-fact"
+    },
+    {
+      "id": "p06-history-job",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "Where did the user previously work before their current job?",
+      "max_tokens": 512,
+      "expected_keywords": ["Stripe"],
+      "forbidden_keywords": [],
+      "axis": "historical-recall"
+    },
+    {
+      "id": "p07-cross-session",
+      "user_id": "alex",
+      "session_id": "fresh-session",
+      "query": "Berlin",
+      "max_tokens": 512,
+      "expected_keywords": ["Berlin"],
+      "forbidden_keywords": [],
+      "axis": "cross-session"
+    },
+    {
+      "id": "p08-noise-cold-topic",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "What is the user's favorite cocktail?",
+      "max_tokens": 512,
+      "expected_keywords": [],
+      "forbidden_keywords": ["cocktail"],
+      "expected_empty": true,
+      "axis": "noise-resistance"
+    },
+    {
+      "id": "p09-noise-unknown-user",
+      "user_id": "ghost",
+      "session_id": "probe-recall",
+      "query": "Anything you know about this user?",
+      "max_tokens": 512,
+      "expected_keywords": [],
+      "forbidden_keywords": [],
+      "expected_empty": true,
+      "axis": "noise-resistance"
+    },
+    {
+      "id": "p10-correction",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "What is the user's exact role at Notion?",
+      "max_tokens": 512,
+      "expected_keywords": ["Product Manager"],
+      "forbidden_keywords": ["intern"],
+      "axis": "correction-handling"
+    },
+    {
+      "id": "p11-preference",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "How does the user prefer answers to be written?",
+      "max_tokens": 512,
+      "expected_keywords": ["concise"],
+      "forbidden_keywords": [],
+      "axis": "preference"
+    },
+    {
+      "id": "p12-opinion-arc",
+      "user_id": "sam",
+      "session_id": "probe-recall",
+      "query": "What does the user think about TypeScript these days?",
+      "max_tokens": 512,
+      "expected_keywords": ["TypeScript"],
+      "forbidden_keywords": [],
+      "axis": "opinion-arc"
+    },
+    {
+      "id": "p13-other-user-no-leak",
+      "user_id": "sam",
+      "session_id": "probe-recall",
+      "query": "Where does the user live?",
+      "max_tokens": 512,
+      "expected_keywords": ["Lisbon"],
+      "forbidden_keywords": ["Berlin", "NYC", "Williamsburg"],
+      "axis": "cross-user-isolation"
+    },
+    {
+      "id": "p14-jordan-session-context",
+      "user_id": "jordan",
+      "session_id": "probe-recall",
+      "query": "What was the user debugging recently?",
+      "max_tokens": 512,
+      "expected_keywords": ["React", "re-renders"],
+      "forbidden_keywords": [],
+      "axis": "episodic-recall"
+    },
+    {
+      "id": "p15-budget-tight",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "Tell me what you know about this user.",
+      "max_tokens": 120,
+      "expected_keywords": [],
+      "forbidden_keywords": [],
+      "axis": "budget-respected"
+    },
+    {
+      "id": "p16-paraphrased-employer",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "Which company employs this person these days?",
+      "max_tokens": 512,
+      "expected_keywords": ["Notion"],
+      "forbidden_keywords": ["currently works at Stripe"],
+      "axis": "paraphrase"
+    },
+    {
+      "id": "p17-paraphrased-residence",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "Where is the user's current residence?",
+      "max_tokens": 512,
+      "expected_keywords": ["Berlin"],
+      "forbidden_keywords": ["currently lives in NYC"],
+      "axis": "paraphrase"
+    },
+    {
+      "id": "p18-implicit-pet",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "Anything we should know if we suggest pet-friendly restaurants?",
+      "max_tokens": 512,
+      "expected_keywords": ["Biscuit"],
+      "forbidden_keywords": [],
+      "axis": "paraphrase"
+    },
+    {
+      "id": "p19-multi-hop-pet-then-allergy",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "What does the dog owner avoid eating?",
+      "max_tokens": 512,
+      "expected_keywords": ["shellfish"],
+      "forbidden_keywords": [],
+      "axis": "multi-hop"
+    },
+    {
+      "id": "p20-noise-related-topic",
+      "user_id": "alex",
+      "session_id": "probe-recall",
+      "query": "Did the user mention learning to ski?",
+      "max_tokens": 512,
+      "expected_keywords": [],
+      "forbidden_keywords": [],
+      "expected_empty": true,
+      "axis": "noise-resistance"
+    },
+    {
+      "id": "p21-opinion-current-not-old",
+      "user_id": "sam",
+      "session_id": "probe-recall",
+      "query": "What is the user's current take on TypeScript?",
+      "max_tokens": 512,
+      "expected_keywords": ["TypeScript"],
+      "forbidden_keywords": [],
+      "axis": "opinion-arc"
+    }
+  ]
+}

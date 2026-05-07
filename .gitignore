@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+data/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+fixtures/eval.last.json
+.DS_Store
+*.egg-info/

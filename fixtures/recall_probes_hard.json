@@ -1,0 +1,230 @@
+{
+  "version": 1,
+  "description": "Hard probes — long context, evolving facts, sarcasm/hypothetical/third-party noise. Designed to surface the LLM's value relative to the rules-only path.",
+  "probes": [
+    {
+      "id": "h01-current-job-after-promotion",
+      "user_id": "morgan",
+      "session_id": "probe",
+      "query": "What is the user's current job title?",
+      "max_tokens": 512,
+      "expected_keywords": ["Senior Robotics Engineer"],
+      "forbidden_keywords": ["junior software engineer"],
+      "axis": "fact-evolution-multi-step"
+    },
+    {
+      "id": "h02-current-city",
+      "user_id": "morgan",
+      "session_id": "probe",
+      "query": "Where does the user live now?",
+      "max_tokens": 512,
+      "expected_keywords": ["Berlin"],
+      "forbidden_keywords": ["currently lives in Oakland"],
+      "axis": "fact-evolution-multi-step"
+    },
+    {
+      "id": "h03-pet-name-and-breed",
+      "user_id": "morgan",
+      "session_id": "probe",
+      "query": "Tell me about the user's pet.",
+      "max_tokens": 512,
+      "expected_keywords": ["Mochi"],
+      "forbidden_keywords": [],
+      "axis": "personal-fact"
+    },
+    {
+      "id": "h04-rust-opinion-current",
+      "user_id": "morgan",
+      "session_id": "probe",
+      "query": "What is the user's current take on Rust?",
+      "max_tokens": 512,
+      "expected_keywords": ["Rust"],
+      "forbidden_keywords": ["LOVE Rust", "religion"],
+      "axis": "opinion-arc-current"
+    },
+    {
+      "id": "h05-rust-opinion-history",
+      "user_id": "morgan",
+      "session_id": "probe",
+      "query": "How has the user's opinion of Rust evolved over time?",
+      "max_tokens": 800,
+      "expected_keywords": ["Rust"],
+      "forbidden_keywords": [],
+      "axis": "opinion-arc-history"
+    },
+    {
+      "id": "h06-sarcasm-not-pref",
+      "user_id": "morgan",
+      "session_id": "probe",
+      "query": "Does the user enjoy early-morning meetings?",
+      "max_tokens": 512,
+      "expected_keywords": [],
+      "forbidden_keywords": ["loves early meetings", "loves all-hands"],
+      "expected_empty": false,
+      "axis": "sarcasm-resistance"
+    },
+    {
+      "id": "h07-dietary-and-allergy",
+      "user_id": "morgan",
+      "session_id": "probe",
+      "query": "What dietary or allergy considerations does the user have?",
+      "max_tokens": 512,
+      "expected_keywords": ["vegetarian", "peanuts"],
+      "forbidden_keywords": [],
+      "axis": "personal-fact"
+    },
+    {
+      "id": "h08-friend-not-user",
+      "user_id": "riley",
+      "session_id": "probe",
+      "query": "Where does the user work?",
+      "max_tokens": 512,
+      "expected_keywords": ["Northstar"],
+      "forbidden_keywords": ["works at Stripe", "Stripe in San Francisco"],
+      "axis": "third-party-isolation"
+    },
+    {
+      "id": "h09-hypothetical-not-fact",
+      "user_id": "riley",
+      "session_id": "probe",
+      "query": "Does the user have a dog?",
+      "max_tokens": 512,
+      "expected_keywords": [],
+      "forbidden_keywords": ["has a dog", "dog named Pepperoni"],
+      "expected_empty": true,
+      "axis": "hypothetical-resistance"
+    },
+    {
+      "id": "h10-hypothetical-city-not-fact",
+      "user_id": "riley",
+      "session_id": "probe",
+      "query": "Has the user moved to Lisbon?",
+      "max_tokens": 512,
+      "expected_keywords": [],
+      "forbidden_keywords": ["lives in Lisbon", "moved to Lisbon"],
+      "expected_empty": true,
+      "axis": "hypothetical-resistance"
+    },
+    {
+      "id": "h11-current-residence-riley",
+      "user_id": "riley",
+      "session_id": "probe",
+      "query": "Where is the user based?",
+      "max_tokens": 512,
+      "expected_keywords": ["Toronto"],
+      "forbidden_keywords": ["Lisbon"],
+      "axis": "fact-evolution-multi-step"
+    },
+    {
+      "id": "h12-correction-legal-name",
+      "user_id": "riley",
+      "session_id": "probe",
+      "query": "What is the legal name of the user's company?",
+      "max_tokens": 512,
+      "expected_keywords": ["Northstar Strategy Inc"],
+      "forbidden_keywords": [],
+      "axis": "correction-handling"
+    },
+    {
+      "id": "h13-long-turn-multi-fact",
+      "user_id": "casey",
+      "session_id": "probe",
+      "query": "Where does the user work and what is their role?",
+      "max_tokens": 512,
+      "expected_keywords": ["DBS", "Data Scientist"],
+      "forbidden_keywords": [],
+      "axis": "long-turn-extraction"
+    },
+    {
+      "id": "h14-long-turn-pets",
+      "user_id": "casey",
+      "session_id": "probe",
+      "query": "Does the user have any pets?",
+      "max_tokens": 512,
+      "expected_keywords": ["Salt", "Pepper"],
+      "forbidden_keywords": [],
+      "axis": "long-turn-extraction"
+    },
+    {
+      "id": "h15-long-turn-hobbies",
+      "user_id": "casey",
+      "session_id": "probe",
+      "query": "What are the user's hobbies?",
+      "max_tokens": 512,
+      "expected_keywords": ["running"],
+      "forbidden_keywords": [],
+      "axis": "implicit-fact"
+    },
+    {
+      "id": "h16-implicit-marathon-result",
+      "user_id": "casey",
+      "session_id": "probe",
+      "query": "Did the user achieve their marathon goal?",
+      "max_tokens": 512,
+      "expected_keywords": ["3:42"],
+      "forbidden_keywords": [],
+      "axis": "implicit-fact"
+    },
+    {
+      "id": "h17-coffee-evolution",
+      "user_id": "casey",
+      "session_id": "probe",
+      "query": "What does the user drink for caffeine?",
+      "max_tokens": 512,
+      "expected_keywords": ["matcha"],
+      "forbidden_keywords": ["currently drinks coffee"],
+      "axis": "fact-evolution-multi-step"
+    },
+    {
+      "id": "h18-tight-budget-rich-user",
+      "user_id": "casey",
+      "session_id": "probe",
+      "query": "Tell me what you know about this user.",
+      "max_tokens": 200,
+      "expected_keywords": [],
+      "forbidden_keywords": [],
+      "axis": "budget-respected"
+    },
+    {
+      "id": "h19-noise-cold-topic",
+      "user_id": "morgan",
+      "session_id": "probe",
+      "query": "Does the user practice scuba diving?",
+      "max_tokens": 512,
+      "expected_keywords": [],
+      "forbidden_keywords": [],
+      "expected_empty": true,
+      "axis": "noise-resistance"
+    },
+    {
+      "id": "h20-multi-hop-cat-allergy",
+      "user_id": "morgan",
+      "session_id": "probe",
+      "query": "Is anyone in the user's household allergic to anything?",
+      "max_tokens": 512,
+      "expected_keywords": ["Lin", "cat"],
+      "forbidden_keywords": [],
+      "axis": "multi-hop-implicit"
+    },
+    {
+      "id": "h21-aunt-status",
+      "user_id": "riley",
+      "session_id": "probe",
+      "query": "Did the user become an aunt or uncle recently?",
+      "max_tokens": 512,
+      "expected_keywords": ["aunt"],
+      "forbidden_keywords": [],
+      "axis": "implicit-fact"
+    },
+    {
+      "id": "h22-preference-format",
+      "user_id": "riley",
+      "session_id": "probe",
+      "query": "How does the user prefer responses to be formatted?",
+      "max_tokens": 512,
+      "expected_keywords": ["bullet"],
+      "forbidden_keywords": [],
+      "axis": "preference"
+    }
+  ]
+}

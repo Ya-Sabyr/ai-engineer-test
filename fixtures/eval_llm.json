@@ -1,0 +1,163 @@
+{
+  "base_url": "http://127.0.0.1:8080",
+  "overall": 1.0,
+  "per_axis": {
+    "fact-evolution": 1.0,
+    "personal-fact": 1.0,
+    "multi-hop": 1.0,
+    "historical-recall": 1.0,
+    "cross-session": 1.0,
+    "noise-resistance": 1.0,
+    "correction-handling": 1.0,
+    "preference": 1.0,
+    "opinion-arc": 1.0,
+    "cross-user-isolation": 1.0,
+    "episodic-recall": 1.0,
+    "budget-respected": 1.0,
+    "paraphrase": 1.0
+  },
+  "active_memories": 22,
+  "superseded_memories": 6,
+  "per_user_memory_counts": {
+    "alex": {
+      "active": 15,
+      "superseded": 6
+    },
+    "jordan": {
+      "active": 0,
+      "superseded": 0
+    },
+    "sam": {
+      "active": 7,
+      "superseded": 0
+    }
+  },
+  "probes": [
+    {
+      "id": "p01-current-job",
+      "axis": "fact-evolution",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p02-current-city",
+      "axis": "fact-evolution",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p03-pet",
+      "axis": "personal-fact",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p04-multi-hop",
+      "axis": "multi-hop",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p05-dietary",
+      "axis": "personal-fact",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p06-history-job",
+      "axis": "historical-recall",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p07-cross-session",
+      "axis": "cross-session",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p08-noise-cold-topic",
+      "axis": "noise-resistance",
+      "score": 1.0,
+      "note": "ok (empty as expected)"
+    },
+    {
+      "id": "p09-noise-unknown-user",
+      "axis": "noise-resistance",
+      "score": 1.0,
+      "note": "ok (empty as expected)"
+    },
+    {
+      "id": "p10-correction",
+      "axis": "correction-handling",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p11-preference",
+      "axis": "preference",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p12-opinion-arc",
+      "axis": "opinion-arc",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p13-other-user-no-leak",
+      "axis": "cross-user-isolation",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p14-jordan-session-context",
+      "axis": "episodic-recall",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p15-budget-tight",
+      "axis": "budget-respected",
+      "score": 1.0,
+      "note": "ok (~72 tok \u2264 240)"
+    },
+    {
+      "id": "p16-paraphrased-employer",
+      "axis": "paraphrase",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p17-paraphrased-residence",
+      "axis": "paraphrase",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p18-implicit-pet",
+      "axis": "paraphrase",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p19-multi-hop-pet-then-allergy",
+      "axis": "multi-hop",
+      "score": 1.0,
+      "note": "ok"
+    },
+    {
+      "id": "p20-noise-related-topic",
+      "axis": "noise-resistance",
+      "score": 1.0,
+      "note": "ok (empty as expected)"
+    },
+    {
+      "id": "p21-opinion-current-not-old",
+      "axis": "opinion-arc",
+      "score": 1.0,
+      "note": "ok"
+    }
+  ]
+}
