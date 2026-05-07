@@ -84,10 +84,6 @@ def parse_json_loose(raw: str) -> Any | None:
         return None
 
 
-def is_enabled(settings: Settings) -> bool:
-    return bool(settings.openai_api_key)
-
-
 class OpenAIHelper:
     """Lazily wraps an ``AsyncOpenAI`` client. Constructed once per app and
     held on ``app.state.llm``. If no API key is configured ``self.client`` stays

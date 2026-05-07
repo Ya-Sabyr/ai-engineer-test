@@ -12,16 +12,15 @@ sees on the next turn.
 ```bash
 docker compose up -d
 until curl -sf localhost:8080/health; do sleep 1; done
-# eval is now pointed at http://localhost:8080
+
+# Once the service is up, run the brief's smoke test or the self-eval:
+make smoke               # equivalent of the brief §7 smoke flow
+make eval                # full self-eval against the easy fixture
+make eval-hard           # the harder fixture (long context, sarcasm, third-party)
 ```
 
-Or via the Makefile:
-
-```bash
-make docker-up          # build, run, wait for /health
-make smoke              # brief §7 byte-for-byte smoke test
-make docker-eval        # full self-eval against the running container
-```
+For local development without Docker, `make run` starts uvicorn on :8080 with
+auto-reload.
 
 Environment variables are documented in `.env.example`. **None are required** —
 the service runs without an `OPENAI_API_KEY` using deterministic rule-based
@@ -44,7 +43,7 @@ rerank are added (see §"Failure modes" for the degradation contract).
                 │  store.py (aiosqlite, single conn)   │
                 │  ┌─────────┐ ┌──────────┐ ┌────────┐ │
                 │  │ turns   │ │ messages │ │memories│ │
-                │  │         │ │  + FTS5  │ │ + FTS5 │ │
+                │  │         │ │  + FTS5  │ │        │ │
                 │  └─────────┘ └──────────┘ └────────┘ │
                 │       SQLite, WAL, Docker volume     │
                 └──────────────────────────────────────┘
@@ -81,13 +80,16 @@ See the brief §3 for the contract. Implemented exactly as specified.
 |-|-|
 | `make bootstrap` | `uv sync` (Python 3.12+, uv ≥ 0.5) |
 | `make run` | local dev server (uvicorn --reload, port 8080) |
-| `make test` | pytest — full unit suite |
+| `make test` | pytest — full unit suite incl. inline self-eval |
 | `make eval` | run `fixtures/eval.py` against `BASE_URL` (default `localhost:8080`) |
-| `make docker-up` | build + start via docker compose, wait for `/health` |
-| `make smoke` | brief §7 byte-for-byte smoke test against `localhost:8080` |
-| `make docker-eval` | `docker-up` + run the full eval |
-| `make docker-down` | stop, keep the volume |
-| `make lint` | `ruff check src tests` |
+| `make eval-hard` | run the harder fixture (sarcasm, third-party, long context) |
+| `make eval-all` | both fixtures back-to-back |
+| `make smoke` | equivalent of the brief §7 smoke flow against `localhost:8080` (uses `python -m json.tool` for pretty-print and propagates `MEMORY_AUTH_TOKEN` if set) |
+| `make lint` / `make format` | `ruff check` / `ruff format` |
+| `make clean` | wipe local SQLite + caches |
+
+For Docker, just use `docker compose up -d` / `docker compose down` directly —
+no Make wrapper to avoid drift between the brief's commands and ours.
 
 ## Why SQLite
 
@@ -233,8 +235,11 @@ recall@k by axis (fact-evolution, paraphrase, multi-hop, noise-resistance, etc.)
 against `fixtures/recall_probes.json`. The latest result is written to
 `fixtures/eval.last.json` so each CHANGELOG entry can quote real deltas.
 
-`make smoke` runs the brief's §7 commands byte-for-byte against the running service
-to confirm contract compatibility before submission.
+`make smoke` runs an equivalent of the brief's §7 commands against the running
+service to confirm contract compatibility before submission. The shape of the
+requests and the responses match; the formatting differs only in client-side
+pretty-printing (`python -m json.tool` instead of `jq`) and an optional
+`Authorization` header propagation from `MEMORY_AUTH_TOKEN`.
 
 ## Tradeoffs
 

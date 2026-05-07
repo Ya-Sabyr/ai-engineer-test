@@ -218,25 +218,6 @@ class MemoryStore:
 
     # ------------------------------------------------------------------ reads
 
-    async def list_active_memories(
-        self, user_id: str | None, *, category: str | None = None
-    ) -> list[dict[str, Any]]:
-        if category:
-            sql = (
-                "SELECT * FROM memories WHERE user_id IS ? AND active = 1 AND category = ? "
-                "ORDER BY confidence DESC, updated_at DESC"
-            )
-            params: tuple = (user_id, category)
-        else:
-            sql = (
-                "SELECT * FROM memories WHERE user_id IS ? AND active = 1 "
-                "ORDER BY confidence DESC, updated_at DESC"
-            )
-            params = (user_id,)
-        async with self.conn.execute(sql, params) as cur:
-            rows = await cur.fetchall()
-        return _rows_to_dicts(rows)
-
     async def list_memories(self, user_id: str) -> list[dict[str, Any]]:
         async with self.conn.execute(
             "SELECT * FROM memories WHERE user_id = ? ORDER BY created_at ASC",

@@ -1,4 +1,4 @@
-"""Regression pins for the second-pass review fixes (v10).
+"""Regression pins for review-driven fixes.
 
 Each test names the bug it pins so the next review knows what these guard.
 """

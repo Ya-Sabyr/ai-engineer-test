@@ -63,7 +63,6 @@ async def test_llm_extract_well_formed():
                     "summary": "Rock climbs on weekends",
                     "confidence": 0.8,
                     "evidence_message_indices": [0],
-                    "supersedes_hint": "new",
                 }
             ]
         }

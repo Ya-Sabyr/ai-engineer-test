@@ -1,9 +1,10 @@
-"""Pin the env-alias and default-budget behaviour fixed in v8.
+"""Pin the env-alias and default-recall-budget behaviour.
 
-Background: the .env.example documents `OPENAI_API_KEY` (no MEMORY_ prefix),
-but Settings declares `env_prefix="MEMORY_"`. Pre-fix, the documented
-unprefixed name was silently ignored. Post-fix, both `OPENAI_API_KEY` and
-`MEMORY_OPENAI_API_KEY` resolve, and MEMORY_-prefixed wins on conflict.
+Background: `.env.example` documents `OPENAI_API_KEY` (no MEMORY_ prefix),
+but `Settings` declares `env_prefix="MEMORY_"`. Both forms must resolve
+(the unprefixed name is what every LLM-using process already exports);
+MEMORY_-prefixed wins on conflict. The default recall budget setting
+must actually flow into `/recall` when the request omits `max_tokens`.
 """
 
 from __future__ import annotations

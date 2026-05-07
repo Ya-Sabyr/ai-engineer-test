@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from memory.conf import Settings
 from memory.openai_client import (
     blob_to_vec,
-    is_enabled,
     parse_json_loose,
     vec_to_blob,
 )
@@ -48,11 +46,3 @@ def test_blob_round_trip():
 def test_blob_round_trip_none():
     assert vec_to_blob(None) is None
     assert blob_to_vec(None) is None
-
-
-def test_is_enabled_requires_api_key():
-    s = Settings()
-    s.openai_api_key = None
-    assert is_enabled(s) is False
-    s.openai_api_key = "sk-test"
-    assert is_enabled(s) is True

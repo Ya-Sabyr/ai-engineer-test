@@ -215,10 +215,10 @@ def create_app() -> FastAPI:
         # @field_validator); raw json.dumps would explode. jsonable_encoder
         # walks the structure and stringifies non-serialisable values.
         return JSONResponse(
-            status_code=getattr(
-                status, "HTTP_422_UNPROCESSABLE_CONTENT",
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-            ),
+            # Numeric fallback so the deprecated constant isn't even
+            # *evaluated* on FastAPI versions that still emit a warning
+            # for it. The wire-level integer is the same.
+            status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
             content={"detail": jsonable_encoder(exc.errors())},
         )
 
@@ -255,10 +255,7 @@ def create_app() -> FastAPI:
         )
         if total_chars > settings.max_request_chars:
             raise HTTPException(
-                status_code=getattr(
-                    status, "HTTP_413_CONTENT_TOO_LARGE",
-                    status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                ),
+                status_code=getattr(status, "HTTP_413_CONTENT_TOO_LARGE", 413),
                 detail="request body too large",
             )
 

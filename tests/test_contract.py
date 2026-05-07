@@ -34,9 +34,8 @@ def test_post_turns_201_and_id(client):
 def test_recall_immediately_after_turn(client):
     """Synchronous correctness — after /turns 201, /recall must already see it.
 
-    This contract test uses keyword overlap so it works on the v1 naive FTS recall.
-    Higher-quality intent-matching ('Where does the user live?' → 'Berlin') is the
-    job of v3+ scoring and is exercised by the recall-quality fixture.
+    This contract test uses keyword overlap so it doesn't depend on the
+    intent-matching scorer; that's exercised by the recall-quality fixture.
     """
     _turn(client, text="I just moved to Berlin from NYC last month.")
     r = client.post(
