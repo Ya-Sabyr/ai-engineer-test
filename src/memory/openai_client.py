@@ -1,15 +1,5 @@
-"""OpenAI client + embeddings.
-
-Both surfaces are optional — if no API key is configured, the helpers return
-``None`` / empty results and the rest of the pipeline degrades gracefully.
-
-Two public surfaces:
-
-  - ``OpenAIHelper.chat_json(...)`` — chat completion in JSON mode, with
-    code-fence-tolerant parsing. Used by the LLM extractor.
-  - ``OpenAIHelper.embed_one(text)`` / ``embed_batch(texts)`` — embeddings via
-    ``text-embedding-3-small`` (or whatever the configured ``embedding_model``
-    is). Returns ``np.ndarray[float32]``. LRU-cached on text SHA256.
+"""OpenAI / Azure OpenAI client wrapper. Optional — short-circuits when no
+API key is configured.
 """
 
 from __future__ import annotations
@@ -54,7 +44,6 @@ def _hash(text: str) -> str:
 def _strip_code_fence(raw: str) -> str:
     raw = (raw or "").strip()
     if raw.startswith("```"):
-        # ```json\n...\n``` → keep the inner.
         raw = raw.strip("`")
         nl = raw.find("\n")
         if nl != -1:
@@ -65,14 +54,12 @@ def _strip_code_fence(raw: str) -> str:
 
 
 def parse_json_loose(raw: str) -> Any | None:
-    """Tolerant JSON parser — strips a code fence if the model added one."""
     cleaned = _strip_code_fence(raw)
     if not cleaned:
         return None
     try:
         return json.loads(cleaned)
     except json.JSONDecodeError:
-        # Try to salvage by trimming text around the outermost JSON object/array.
         for opener, closer in (("{", "}"), ("[", "]")):
             i = cleaned.find(opener)
             j = cleaned.rfind(closer)
@@ -85,11 +72,6 @@ def parse_json_loose(raw: str) -> Any | None:
 
 
 class OpenAIHelper:
-    """Lazily wraps an ``AsyncOpenAI`` client. Constructed once per app and
-    held on ``app.state.llm``. If no API key is configured ``self.client`` stays
-    ``None`` and every helper short-circuits.
-    """
-
     def __init__(self, settings: Settings):
         self.settings = settings
         self.client = None
@@ -97,7 +79,6 @@ class OpenAIHelper:
         if settings.openai_api_key:
             try:
                 if settings.azure_endpoint:
-                    # Azure OpenAI — model strings are deployment names.
                     from openai import AsyncAzureOpenAI
 
                     self.client = AsyncAzureOpenAI(
@@ -133,7 +114,6 @@ class OpenAIHelper:
     def embed_enabled(self) -> bool:
         return self.client is not None and bool(self.settings.embedding_model)
 
-    # ---------------------------------------------------- chat / extraction
     async def chat_json(
         self,
         *,
@@ -160,11 +140,8 @@ class OpenAIHelper:
         content = (resp.choices[0].message.content or "") if resp.choices else ""
         return parse_json_loose(content)
 
-    # ------------------------------------------------------------ embeddings
     async def embed_one(self, text: str) -> np.ndarray | None:
-        if not self.embed_enabled:
-            return None
-        if not text:
+        if not self.embed_enabled or not text:
             return None
         key = _hash(text)
         cached = self.embed_cache.get(key)
@@ -179,7 +156,6 @@ class OpenAIHelper:
         except Exception as e:
             log.warning("embed_one failed: %s", e)
             return None
-        # L2-normalise so cosine == dot product.
         norm = float(np.linalg.norm(vec))
         if norm > 0:
             vec = vec / norm
@@ -187,10 +163,6 @@ class OpenAIHelper:
         return vec
 
     async def embed_batch(self, texts: list[str]) -> list[np.ndarray | None]:
-        """Embed many strings in one round-trip. Cached entries are returned
-        without hitting the API. Returns one entry per input; ``None`` for
-        empty / failed entries.
-        """
         if not self.embed_enabled:
             return [None] * len(texts)
         results: list[np.ndarray | None] = [None] * len(texts)
@@ -220,13 +192,9 @@ class OpenAIHelper:
                     results[to_fetch_idx[j]] = vec
             except Exception as e:
                 log.warning("embed_batch failed (fallback per-text): %s", e)
-                # Fallback: try one-by-one so a single bad input doesn't kill the batch.
                 for j, t in enumerate(to_fetch_text):
                     results[to_fetch_idx[j]] = await self.embed_one(t)
         return results
-
-
-# --------------------------------------------------- numpy <-> bytes helpers
 
 
 def vec_to_blob(v: np.ndarray | None) -> bytes | None:

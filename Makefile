@@ -52,4 +52,4 @@ smoke:
 	@curl -s $(AUTH_HEADER) http://localhost:8080/users/user-1/memories | python -m json.tool
 
 clean:
-	rm -rf data .pytest_cache .ruff_cache __pycache__ src/memory/__pycache__ tests/__pycache__
+	rm -rf data .pytest_cache .ruff_cache __pycache__ .venv/

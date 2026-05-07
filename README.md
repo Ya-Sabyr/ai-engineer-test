@@ -22,10 +22,49 @@ make eval-hard           # the harder fixture (long context, sarcasm, third-part
 For local development without Docker, `make run` starts uvicorn on :8080 with
 auto-reload.
 
+### With an LLM key
+
 Environment variables are documented in `.env.example`. **None are required** —
 the service runs without an `OPENAI_API_KEY` using deterministic rule-based
-extraction and FTS-only recall. With a key, an LLM extraction pass and embedding
-rerank are added (see §"Failure modes" for the degradation contract).
+extraction and FTS-only recall. With a key, an LLM extraction pass + (optional)
+embedding rerank are added.
+
+**Plain OpenAI:**
+
+```bash
+echo 'OPENAI_API_KEY=sk-...' > .env
+docker compose up -d        # docker compose reads .env automatically
+```
+
+**Azure OpenAI:**
+
+```bash
+cat > .env <<EOF
+OPENAI_API_KEY=<azure-key>
+AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com/
+AZURE_OPENAI_API_VERSION=2025-01-01-preview
+MEMORY_EXTRACTION_MODEL=<your-chat-deployment-name>
+MEMORY_EMBEDDING_MODEL=<your-embed-deployment-name>   # or "" to disable
+EOF
+docker compose up -d
+```
+
+Verify the container picked it up:
+
+```bash
+docker compose logs memory | grep 'OpenAI client'
+# OpenAI client = OpenAI            ← plain OpenAI
+# OpenAI client = Azure (https://...)  ← Azure
+```
+
+The pytest suite includes an inline LLM-on test
+(`test_self_eval.py::test_hard_fixture_llm_on_above_floor`) that auto-skips
+without creds and asserts ≥85% on the hard fixture when they're present.
+Run it explicitly:
+
+```bash
+OPENAI_API_KEY=sk-... PYTHONPATH=src uv run pytest tests/test_self_eval.py -v
+```
 
 ## Architecture (1-minute version)
 

@@ -1,28 +1,4 @@
-"""Self-eval harness — ingest fixtures, probe the running service, score.
-
-Run against an already-running service:
-
-    BASE_URL=http://localhost:8080 python fixtures/eval.py
-
-Or via the Makefile (`make eval` requires the service to be up via `make run`
-or `make docker-up`).
-
-The script:
-  1. Cleans every fixture user via DELETE /users/{user_id}.
-  2. Replays fixtures/conversations.jsonl via POST /turns.
-  3. Runs each probe in fixtures/recall_probes.json against /recall and
-     /users/{user_id}/memories.
-  4. Scores per axis and overall, prints a table, and writes the result to
-     fixtures/eval.last.json so CHANGELOG entries can quote deltas.
-
-A probe scores 1.0 when:
-  - For non-empty probes: every expected_keyword appears in `context` and no
-    forbidden_keyword appears.
-  - For probes with `expected_empty=true`: `context == ""`.
-
-Multi-hop probes also require all expected_keywords in context. Budget probes
-just check that returned tokens (approximated as char_count // 4) ≤ max_tokens × 2.
-"""
+"""Self-eval harness: ingest fixtures, probe the running service, score, write eval.last.json."""
 
 from __future__ import annotations
 
@@ -35,11 +11,6 @@ from pathlib import Path
 import httpx
 
 ROOT = Path(__file__).parent
-# Fixture paths can be overridden via env so the same script runs the easy and
-# the hard fixtures (or any other set):
-#   EVAL_CONVERSATIONS=fixtures/conversations_hard.jsonl \
-#   EVAL_PROBES=fixtures/recall_probes_hard.json \
-#   make eval
 CONVERSATIONS = Path(
     os.environ.get("EVAL_CONVERSATIONS")
     or (ROOT / "conversations.jsonl")
@@ -114,7 +85,6 @@ def score_probe(probe: dict, recall_body: dict) -> tuple[float, str]:
     leaked = [k for k in forbidden if k.lower() in ctx.lower()]
 
     if probe.get("axis") == "budget-respected":
-        # Budget probe only cares about budget compliance.
         approx = _approx_tokens(ctx)
         if approx <= probe["max_tokens"] * 2:
             return 1.0, f"ok (~{approx} tok ≤ {probe['max_tokens']*2})"
@@ -133,7 +103,6 @@ def score_probe(probe: dict, recall_body: dict) -> tuple[float, str]:
 
 def run() -> int:
     with httpx.Client(base_url=BASE_URL, timeout=60.0) as client:
-        # liveness
         try:
             r = client.get("/health")
             r.raise_for_status()
@@ -168,8 +137,6 @@ def run() -> int:
             results.append({"id": p["id"], "axis": p.get("axis", "other"), "score": score, "note": note})
             per_axis[p.get("axis", "other")].append(score)
 
-        # also pull /users/{user}/memories for every fixture user so we have a
-        # quality signal on the extraction side, not just /recall.
         per_user_counts: dict[str, tuple[int, int]] = {}
         for uid in sorted(_all_user_ids()):
             mems = client.get(f"/users/{uid}/memories", headers=HEADERS).json().get("memories", [])

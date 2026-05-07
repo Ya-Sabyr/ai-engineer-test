@@ -1,13 +1,6 @@
--- Memory service schema.  Idempotent (CREATE ... IF NOT EXISTS).
--- Runs on lifespan startup via store.py:_apply_schema.
-
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
 
--- Raw turns. One row per POST /turns. The list of messages is denormalised in
--- messages_json AND flattened into the messages table below; both are kept so
--- /turns can reconstruct the original payload while FTS / embeddings see one
--- row per message.
 CREATE TABLE IF NOT EXISTS turns (
     id              TEXT PRIMARY KEY,
     user_id         TEXT,
@@ -21,7 +14,6 @@ CREATE INDEX IF NOT EXISTS idx_turns_user_session ON turns(user_id, session_id, 
 CREATE INDEX IF NOT EXISTS idx_turns_session      ON turns(session_id);
 CREATE INDEX IF NOT EXISTS idx_turns_user         ON turns(user_id, created_at);
 
--- Flattened messages. Used for FTS, per-message embeddings, snippet citations.
 CREATE TABLE IF NOT EXISTS messages (
     id              TEXT PRIMARY KEY,
     turn_id         TEXT NOT NULL REFERENCES turns(id) ON DELETE CASCADE,
@@ -38,24 +30,21 @@ CREATE INDEX IF NOT EXISTS idx_msg_turn    ON messages(turn_id, seq);
 CREATE INDEX IF NOT EXISTS idx_msg_user    ON messages(user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_msg_session ON messages(session_id, created_at);
 
--- Structured memories.  /users/{user_id}/memories maps to this 1:1.
 CREATE TABLE IF NOT EXISTS memories (
     id              TEXT PRIMARY KEY,
     user_id         TEXT,
     session_id      TEXT,
-    type            TEXT NOT NULL,         -- fact | preference | opinion | event
-    category        TEXT NOT NULL,         -- employment | location | pet | dietary | ...
-    key             TEXT,                  -- e.g. current_company; NULL for free-form
+    type            TEXT NOT NULL,
+    category        TEXT NOT NULL,
+    key             TEXT,
     value           TEXT NOT NULL,
-    summary         TEXT,                  -- one-line render for context block
+    summary         TEXT,
     confidence      REAL NOT NULL DEFAULT 0.7,
-    source          TEXT NOT NULL,         -- user_explicit | inferred_rule | inferred_llm
+    source          TEXT NOT NULL,
     source_session  TEXT,
     source_turn     TEXT REFERENCES turns(id) ON DELETE SET NULL,
     active          INTEGER NOT NULL DEFAULT 1,
-    -- ON DELETE SET NULL so deleting a superseded ancestor doesn't cascade
-    -- into a FK violation on the active row that points at it. Chain repair
-    -- (re-promoting the prior memory to active) is handled in the store.
+    -- ON DELETE SET NULL avoids FK violations when a superseded ancestor is removed; the store relinks chains.
     supersedes      TEXT REFERENCES memories(id) ON DELETE SET NULL,
     embedding       BLOB,
     created_at      TEXT NOT NULL DEFAULT (datetime('now')),
@@ -65,13 +54,6 @@ CREATE INDEX IF NOT EXISTS idx_mem_user_active ON memories(user_id, active, cate
 CREATE INDEX IF NOT EXISTS idx_mem_user_key    ON memories(user_id, category, key, active);
 CREATE INDEX IF NOT EXISTS idx_mem_session     ON memories(session_id);
 
--- FTS5 shadow over message content (used by /search and the recall FTS
--- branch). We deliberately do NOT shadow memories — recall ranks
--- structured memories on intent + token + cosine, and /search is the raw
--- message-text endpoint, so a memories_fts table would just be an
--- unused write tax on every upsert. If a future use case needs it (e.g.
--- a /memories/search endpoint), bring it back with the same trigger
--- pattern as below.
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     content, content='messages', content_rowid='rowid'
 );
@@ -87,9 +69,7 @@ CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
     INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
 END;
 
--- Drop the previously-created memories_fts table and its triggers so
--- existing DB volumes catch up to the simplified schema. Each statement
--- is idempotent — safe to run on a fresh DB that never had them.
+-- Drop legacy memories_fts (idempotent on fresh DBs that never had it).
 DROP TRIGGER IF EXISTS memories_ai;
 DROP TRIGGER IF EXISTS memories_ad;
 DROP TRIGGER IF EXISTS memories_au;

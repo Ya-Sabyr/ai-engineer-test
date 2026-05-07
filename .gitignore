@@ -9,6 +9,7 @@ data/
 *.db-wal
 .env
 .env.local
-fixtures/eval.last.json
+fixtures/eval*.json
+!fixtures/recall_probes*.json
 .DS_Store
 *.egg-info/

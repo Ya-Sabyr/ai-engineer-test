@@ -1,22 +1,4 @@
-"""Recall — query analysis + scoring + budgeted assembly.
-
-Pipeline:
-
-  1. Analyze query → intent category (employment | location | pet | dietary |
-     allergy | preference | history | open) + meaningful tokens. Optional
-     query embedding if the LLM helper is enabled.
-  2. Pull active + superseded structured memories for the user.
-  3. Pull FTS message hits (cross-session by default for the same user).
-     Drop messages whose surface text is hypothetical / corrective /
-     third-party (`extractor.is_low_signal_for_recall`).
-  4. Score every candidate with a heuristic blend — see `_score_memory` /
-     `_score_message`. Off-topic queries land below the score floor and
-     return an empty context. Recency decays smoothly.
-  5. Assemble under `max_tokens` with tiktoken (cl100k_base). Priority order:
-        Active facts (intent-matching first) ▶ history (only if asked) ▶ FTS
-     The README documents this priority decision; a 50-token buffer keeps
-     us under budget.
-"""
+"""Query analysis, scoring, and budgeted context assembly."""
 
 from __future__ import annotations
 
@@ -40,11 +22,6 @@ def _count_tokens(text: str) -> int:
     return len(_TOKENIZER.encode(text or ""))
 
 
-# --------------------------------------------------------- intent / tokens
-
-# Map of category → words a query about that category typically uses. We don't
-# need to be exhaustive here; this is a soft signal that boosts a candidate's
-# score when the query intent matches its category.
 _CATEGORY_HINTS: dict[str, set[str]] = {
     "employment": {
         "work", "works", "working", "job", "jobs", "employer", "employs",
@@ -52,10 +29,7 @@ _CATEGORY_HINTS: dict[str, set[str]] = {
         "title", "occupation", "industry",
     },
     "location": {
-        # Hint words that carry location semantics. "where" is deliberately
-        # NOT here — it's a question word that often appears alongside
-        # other intents (e.g. "where did the user previously WORK?" should
-        # route to employment, not location).
+        # "where" deliberately excluded — it routes to whatever other intent the query carries.
         "live", "lives", "lived", "living", "city", "cities", "country",
         "located", "location", "based", "reside", "resides",
         "residence", "address", "moved", "move", "neighborhood",
@@ -86,22 +60,17 @@ _HISTORY_MARKERS = re.compile(
 
 
 _STOPWORDS = {
-    # 1-3 char fillers
     "the", "a", "an", "is", "are", "was", "were", "be", "of", "on", "in", "at",
     "to", "from", "for", "with", "by", "as", "or", "and", "but", "not", "no",
     "i", "you", "he", "she", "it", "we", "they", "me", "him", "her", "us", "them",
     "my", "your", "his", "their", "our", "its", "any", "all", "one", "two", "now",
     "yes", "out", "up", "so", "if", "do", "did",
-    # 4+ char common verbs / question words
     "been", "being", "does", "have", "has", "had",
     "this", "that", "these", "those",
     "what", "where", "when", "why", "how", "who", "whom", "which",
     "tell", "know", "knew", "about", "like", "just", "some", "many", "much", "more", "most",
     "user", "users", "person",
     "right", "exact", "exactly", "really",
-    # Open-query fillers — words that appear in "tell me everything about
-    # this user" / "what do we remember about this user" / "give me their
-    # info". These should not gate a relevance match against memory text.
     "everything", "anything", "something", "nothing",
     "remember", "recall", "summarize", "summary", "summarise",
     "info", "infos", "information", "details", "detail", "profile",
@@ -109,10 +78,6 @@ _STOPWORDS = {
 }
 
 
-# Patterns that mark the request as open-ended ("tell me what you know
-# about this user", "give me their profile") so the relevance gate doesn't
-# accidentally drop everything when the meaningful tokens don't match
-# any memory's haystack.
 _OPEN_QUERY_PHRASE = re.compile(
     r"\b(tell\s+me|what\s+(?:do\s+(?:we|you)\s+)?(?:know|remember)|"
     r"give\s+me|describe|list\s+(?:their|the\s+user'?s)|"
@@ -123,9 +88,6 @@ _OPEN_QUERY_PHRASE = re.compile(
 
 
 def _is_open_query(query: str, q_tokens: set[str]) -> bool:
-    """True for 'dump what you know' style queries. We surface all relevant
-    memories instead of running them through the per-token relevance gate.
-    """
     if not q_tokens:
         return True
     return bool(_OPEN_QUERY_PHRASE.search(query))
@@ -145,11 +107,6 @@ def _meaningful_tokens(query: str) -> set[str]:
 
 
 def _detect_intents(query: str) -> set[str]:
-    """Return the set of category names whose hint words appear in the query.
-
-    A query can have multiple intents — "Where does the dog owner live?" hits
-    both 'pet' and 'location'.
-    """
     q = query.lower()
     raw = set(re.findall(r"[A-Za-z][A-Za-z0-9'\-]+", q))
     intents: set[str] = set()
@@ -162,8 +119,6 @@ def _detect_intents(query: str) -> set[str]:
 def _wants_history(query: str) -> bool:
     return bool(_HISTORY_MARKERS.search(query))
 
-
-# ----------------------------------------------------------- haystack helpers
 
 def _token_matches_haystack(token: str, haystack: str) -> bool:
     t = token.lower()
@@ -180,27 +135,13 @@ def _token_matches_haystack(token: str, haystack: str) -> bool:
     return False
 
 
-# `is_low_signal_for_recall` is imported from `extractor.py` — single source
-# of truth for the hypothetical / negation / correction / third-party
-# patterns. When the extractor refuses to make memory of a sentence, the
-# matching FTS message gets dropped from recall by the same predicate.
-
-
-# ------------------------------------------------------------ result holder
-
 @dataclass
 class RecallResult:
     context: str
     citations: list[dict[str, Any]] = field(default_factory=list)
 
 
-# ----------------------------------------------------------------- scoring
-
 def _recency_boost(updated_at: str | None) -> float:
-    """0..0.5 boost based on how recently a memory was confirmed.
-
-    Smooth exponential decay: fresh = 0.5, ~30 days old = 0.25, year old → 0.
-    """
     if not updated_at:
         return 0.0
     try:
@@ -235,14 +176,6 @@ def _score_memory(
     open_query: bool,
     query_emb=None,
 ) -> float:
-    """Score a memory candidate.
-
-    The "active bonus" of +3.0 only applies when there's at least one signal
-    that the memory is relevant to the query: matching intent, matching
-    meaningful tokens, or the query is open-ended ("tell me everything"). Without
-    that, an active memory still has a baseline contribution but well below
-    `_MIN_MEMORY_SCORE` — so off-topic queries drop it.
-    """
     haystack = " ".join(
         str(m.get(k) or "") for k in ("category", "key", "value", "summary")
     ).lower()
@@ -250,7 +183,6 @@ def _score_memory(
     token_hit = bool(q_tokens) and any(
         _token_matches_haystack(t, haystack) for t in q_tokens
     )
-    # Embedding similarity — only meaningful if both sides are populated.
     cos = 0.0
     if query_emb is not None:
         mem_vec = blob_to_vec(m.get("embedding"))
@@ -262,14 +194,11 @@ def _score_memory(
 
     if m["active"]:
         if not (relevance_hit or open_query):
-            # No signal that this memory matches the query — drop below floor.
             return 0.0
         score = 3.0
     else:
-        # Superseded memory. Even with a history-intent query, we MUST require
-        # a relevance signal — otherwise unrelated old facts surface for any
-        # `previously` query (e.g. asking about past employment lights up old
-        # location/pet memories on confidence + recency alone).
+        # Superseded memory still requires a relevance hit even on history queries —
+        # otherwise unrelated old facts surface for any "previously" query.
         if not wants_history or not relevance_hit:
             return 0.0
         score = 2.0
@@ -278,7 +207,7 @@ def _score_memory(
         score += 2.0
     if token_hit:
         score += 1.5
-    score += 1.5 * max(0.0, cos)  # cosine in [0,1] becomes a 0-1.5 boost
+    score += 1.5 * max(0.0, cos)
     if m.get("session_id") == session_id:
         score += 1.0
     score += _recency_boost(m.get("updated_at"))
@@ -294,10 +223,6 @@ def _score_message(
     session_id: str,
     query_emb=None,
 ) -> float:
-    """Score a message FTS hit. We require either a meaningful-token hit OR a
-    strong embedding similarity — otherwise bm25's stopword matches dominate
-    and bring in irrelevant snippets.
-    """
     content = (h.get("content") or "").lower()
     token_hit = bool(q_tokens) and any(_token_matches_haystack(t, content) for t in q_tokens)
     cos = 0.0
@@ -305,7 +230,7 @@ def _score_message(
         msg_vec = blob_to_vec(h.get("embedding"))
         if msg_vec is not None:
             cos = _cosine(query_emb, msg_vec)
-    semantic_hit = cos >= 0.45  # higher bar than memories — message text is noisier
+    semantic_hit = cos >= 0.45
 
     if not token_hit and not semantic_hit:
         return 0.0
@@ -324,8 +249,6 @@ def _score_message(
         score += 1.0
     return score
 
-
-# --------------------------------------------------------- formatters
 
 def _format_active_memory(m: dict[str, Any], history: list[dict[str, Any]]) -> str:
     base = m.get("summary") or m.get("value") or ""
@@ -364,18 +287,15 @@ def _build_history_index(memories: list[dict[str, Any]]) -> dict[str, list[dict[
     return chains
 
 
-# --------------------------------------------------------------------- main
-
-# Score thresholds — anything below this is "not relevant enough to surface".
 _MIN_MEMORY_SCORE = 1.5
 _MIN_MESSAGE_SCORE = 2.0
-_BUFFER_TOKENS = 50  # headroom under max_tokens
+_BUFFER_TOKENS = 50
 
 
 async def recall(
     *,
     store: MemoryStore,
-    helper=None,  # OpenAIHelper | None
+    helper=None,
     user_id: str | None,
     session_id: str,
     query: str,
@@ -387,13 +307,8 @@ async def recall(
     intents = _detect_intents(query)
     q_tokens = _meaningful_tokens(query)
     wants_history = _wants_history(query)
-    # An "open query" is one that asks for the user's profile/everything
-    # in general — either no meaningful tokens after stopword filtering, or
-    # a phrase like "tell me ... about this user". We surface all relevant
-    # memories instead of gating on per-token haystack hits.
     open_query = _is_open_query(query, q_tokens)
 
-    # Optional: query embedding once, reused everywhere.
     query_emb = None
     if helper is not None and helper.embed_enabled:
         try:
@@ -401,10 +316,6 @@ async def recall(
         except Exception:
             query_emb = None
 
-    # ---- candidates --------------------------------------------------------
-    # When user_id is set, memories are user-scoped (cross-session). When
-    # user_id is None, fall back to session-scoped memories so anonymous
-    # sessions still see their own structured facts.
     all_memories: list[dict[str, Any]] = []
     if user_id is not None:
         all_memories = await store.list_memories(user_id)
@@ -431,21 +342,12 @@ async def recall(
     scored_active.sort(key=lambda x: x[0], reverse=True)
     scored_past.sort(key=lambda x: x[0], reverse=True)
 
-    # FTS over messages — only run if the query has meaningful tokens. The
-    # original code attempted a "semantic-only" fallback (scan all recent
-    # messages then rerank by cosine), but `search_messages(query="", ...)`
-    # short-circuits to [] for empty sanitized queries, making the branch
-    # dead. Removing it keeps recall predictable; a real recent-messages
-    # cursor would need its own store method, mocked-embedding tests, and a
-    # tight bound on candidate count — deferred.
     fts_hits: list[dict[str, Any]] = []
     if q_tokens:
         raw = await store.fts_messages(
             user_id, query, limit=20, session_id=session_id,
             cross_session=user_id is not None,
         )
-        # filter messages whose surface text would mislead recall — corrections,
-        # hypotheticals, third-party subjects.
         cleaned: list[dict[str, Any]] = []
         for h in raw:
             content = h.get("content") or ""
@@ -465,9 +367,7 @@ async def recall(
         scored_msgs.sort(key=lambda x: x[0], reverse=True)
         fts_hits = [h for s, h in scored_msgs if s >= _MIN_MESSAGE_SCORE]
 
-    # If a category is intended and we have active memories of that category,
-    # suppress FTS hits that would surface the user's *previous* belief raw —
-    # the structured memory already encodes the supersession.
+    # Suppress raw FTS hits that echo a superseded value when the structured memory already encodes the update.
     if intents and scored_active:
         active_categories = {m["category"] for _, m in scored_active}
         if active_categories & intents:
@@ -482,7 +382,6 @@ async def recall(
                     if not any(v and v in (h.get("content") or "").lower() for v in superseded_values)
                 ]
 
-    # ---- assembly ---------------------------------------------------------
     budget = max(1, max_tokens) - _BUFFER_TOKENS
     if budget < 1:
         budget = max(1, max_tokens)
@@ -491,7 +390,6 @@ async def recall(
     citations: list[dict[str, Any]] = []
     used = 0
 
-    # 1. Known facts (active memories ranked by score)
     if scored_active:
         head = "## Known facts about this user"
         bullets: list[str] = []
@@ -514,7 +412,6 @@ async def recall(
             sections.append(head + "\n" + "\n".join(bullets))
             used += used_section
 
-    # 2. Past facts — only when explicitly asked
     if wants_history and scored_past and used < budget:
         head = "## Past facts (superseded)"
         bullets = []
@@ -529,23 +426,20 @@ async def recall(
             if m.get("source_turn"):
                 citations.append({
                     "turn_id": m["source_turn"],
-                    "score": round(s + 2.0, 4),  # undo the active penalty in citation score
+                    "score": round(s + 2.0, 4),
                     "snippet": m.get("summary") or m.get("value") or "",
                 })
         if bullets:
             sections.append(head + "\n" + "\n".join(bullets))
             used += used_section
 
-    # 3. FTS message context — last priority; drops first under tight budget.
     if fts_hits and used < budget:
         head = "## Relevant from recent conversations"
         bullets = []
         used_section = _count_tokens(head)
         for h in fts_hits:
             snip = _snippet(h["content"])
-            # Prefer the user-supplied turn timestamp (ISO-8601 from /turns)
-            # over the ingestion timestamp on `messages.created_at` — they
-            # diverge for replayed historical conversations.
+            # Prefer client-supplied turn timestamp over ingestion time — they diverge for replayed history.
             ts_raw = h.get("turn_timestamp") or h.get("created_at") or ""
             ts = ts_raw[:10]
             line = f"- [{ts}] {snip}"

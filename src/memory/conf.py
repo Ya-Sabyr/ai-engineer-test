@@ -1,11 +1,4 @@
-"""Settings — env-driven configuration.
-
-Most variables use the MEMORY_ prefix (e.g. MEMORY_DATABASE_PATH). The two
-exceptions are conventional names that any LLM-using process is likely to
-already export — `OPENAI_API_KEY` and `AZURE_OPENAI_*`. We accept those as
-fallbacks so the service can pick up an existing shell environment without
-re-renaming everything to MEMORY_*.
-"""
+"""Settings — env-driven configuration."""
 
 from __future__ import annotations
 
@@ -25,9 +18,6 @@ class Settings(BaseSettings):
 
     database_path: str = "./data/memory.db"
 
-    # OpenAI / Azure OpenAI. Plain OpenAI: set OPENAI_API_KEY (or
-    # MEMORY_OPENAI_API_KEY) — both are read. Azure: set those plus the two
-    # AZURE_* fields below, and the helper switches to AsyncAzureOpenAI.
     openai_api_key: str | None = Field(
         default=None,
         validation_alias=AliasChoices("MEMORY_OPENAI_API_KEY", "OPENAI_API_KEY"),
@@ -48,10 +38,6 @@ class Settings(BaseSettings):
     default_recall_budget: int = 1024
     auth_token: str | None = None
     log_level: str = "INFO"
-    # Hard cap on /turns body content size (sum of every message's content
-    # PLUS the JSON-serialised metadata) before we 413. Keeping metadata in
-    # the budget is what stops a caller from tunnelling arbitrary payloads
-    # through the metadata field.
     max_request_chars: int = 200_000
 
 
@@ -66,6 +52,5 @@ def get_settings() -> Settings:
 
 
 def reset_settings() -> None:
-    """Test helper — drop the cached singleton so env changes are re-read."""
     global _settings
     _settings = None

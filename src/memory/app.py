@@ -1,6 +1,4 @@
-"""FastAPI app — every endpoint, every Pydantic schema, the lifespan, the auth
-dependency, and the global exception handlers. One file on purpose.
-"""
+"""FastAPI app — endpoints, schemas, lifespan, auth, and exception handlers."""
 
 from __future__ import annotations
 
@@ -23,9 +21,6 @@ from memory.recall import recall
 from memory.store import MemoryStore
 
 log = logging.getLogger("memory")
-
-
-# --------------------------------------------------------------------- schemas
 
 
 class Message(BaseModel):
@@ -53,9 +48,6 @@ class TurnsRequest(BaseModel):
     @field_validator("timestamp")
     @classmethod
     def _validate_iso_8601(cls, v: str) -> str:
-        # Per the brief, timestamp is "ISO-8601 string". Reject anything that
-        # doesn't parse, and canonicalise the trailing Z (which datetime
-        # accepts via fromisoformat in 3.11+ but we tolerate explicitly).
         try:
             datetime.fromisoformat(v.replace("Z", "+00:00"))
         except (ValueError, TypeError) as e:
@@ -72,9 +64,6 @@ class RecallRequest(BaseModel):
     query: str = Field(..., max_length=10_000)
     session_id: str = Field(..., min_length=1, max_length=200)
     user_id: str | None = Field(None, max_length=200)
-    # When omitted, the endpoint substitutes settings.default_recall_budget.
-    # We use None instead of a hardcoded number so MEMORY_DEFAULT_RECALL_BUDGET
-    # is actually honored.
     max_tokens: int | None = Field(default=None, ge=1, le=32_000)
 
 
@@ -135,9 +124,6 @@ class HealthResponse(BaseModel):
     version: str
 
 
-# ---------------------------------------------------------------------- auth
-
-
 async def verify_bearer(
     settings: Annotated[Settings, Depends(get_settings)],
     authorization: str | None = Header(default=None),
@@ -152,18 +138,12 @@ async def verify_bearer(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid bearer token")
 
 
-# --------------------------------------------------------------- store wiring
-
-
 def get_store(request: Request) -> MemoryStore:
     return request.app.state.store
 
 
 def get_helper(request: Request) -> OpenAIHelper:
     return request.app.state.llm
-
-
-# ------------------------------------------------------------------- lifespan
 
 
 def _setup_logging(settings: Settings) -> None:
@@ -198,9 +178,6 @@ async def lifespan(app: FastAPI):
         log.info("memory service stopped")
 
 
-# ----------------------------------------------------------------------- app
-
-
 def create_app() -> FastAPI:
     app = FastAPI(
         title="Memory Service",
@@ -208,16 +185,10 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
-    # ---- exception handlers (never crash; always JSON 4xx/5xx) ------------
     @app.exception_handler(RequestValidationError)
     async def _validation_handler(_: Request, exc: RequestValidationError):
-        # exc.errors() may carry ctx.error = ValueError(...) (raised from our
-        # @field_validator); raw json.dumps would explode. jsonable_encoder
-        # walks the structure and stringifies non-serialisable values.
+        # jsonable_encoder stringifies the ValueError objects pydantic puts in ctx.
         return JSONResponse(
-            # Numeric fallback so the deprecated constant isn't even
-            # *evaluated* on FastAPI versions that still emit a warning
-            # for it. The wire-level integer is the same.
             status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
             content={"detail": jsonable_encoder(exc.errors())},
         )
@@ -227,12 +198,10 @@ def create_app() -> FastAPI:
         log.exception("unhandled error: %s", exc)
         return JSONResponse(status_code=500, content={"detail": "internal error"})
 
-    # ---- /health ----------------------------------------------------------
     @app.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
         return HealthResponse(status="ok", version=__version__)
 
-    # ---- /turns -----------------------------------------------------------
     @app.post(
         "/turns",
         response_model=TurnsResponse,
@@ -245,9 +214,7 @@ def create_app() -> FastAPI:
         settings: Annotated[Settings, Depends(get_settings)],
         helper: Annotated[OpenAIHelper, Depends(get_helper)],
     ) -> TurnsResponse:
-        # Hard ceiling on payload — protects extraction from runaway content.
-        # Sum BOTH message content and the JSON-serialised metadata so a
-        # caller can't bypass the limit by stuffing data into `metadata`.
+        # Cap message + metadata bytes together so callers can't smuggle bulk through metadata.
         import json as _json
 
         total_chars = sum(len(m.content or "") for m in body.messages) + len(
@@ -268,7 +235,6 @@ def create_app() -> FastAPI:
             metadata=body.metadata,
         )
 
-        # Embeddings for the new messages (cheap, batched, optional).
         if helper.embed_enabled:
             try:
                 vecs = await helper.embed_batch(
@@ -281,7 +247,6 @@ def create_app() -> FastAPI:
             except Exception as e:
                 log.warning("message embedding failed: %s", e)
 
-        # Synchronous extraction — the eval gives /turns up to 60 seconds.
         try:
             candidates = await extract(
                 settings=settings,
@@ -291,7 +256,7 @@ def create_app() -> FastAPI:
                 messages=messages,
                 message_ids=message_ids,
             )
-        except Exception as e:  # extraction is best-effort
+        except Exception as e:
             log.warning("extraction failed: %s", e)
             candidates = []
 
@@ -314,7 +279,6 @@ def create_app() -> FastAPI:
             except Exception as e:
                 log.warning("upsert_memory failed: %s", e)
 
-        # Embed any newly-inserted memory rows so recall can rerank by cosine.
         if helper.embed_enabled and upserted:
             try:
                 fresh = [m for m in upserted if m.get("outcome") in ("inserted", "superseded")]
@@ -331,7 +295,6 @@ def create_app() -> FastAPI:
 
         return TurnsResponse(id=turn_id)
 
-    # ---- /recall ----------------------------------------------------------
     @app.post(
         "/recall",
         response_model=RecallResponse,
@@ -354,7 +317,6 @@ def create_app() -> FastAPI:
         )
         return RecallResponse(context=result.context, citations=result.citations)
 
-    # ---- /search ----------------------------------------------------------
     @app.post(
         "/search",
         response_model=SearchResponse,
@@ -389,7 +351,6 @@ def create_app() -> FastAPI:
             )
         return SearchResponse(results=results)
 
-    # ---- /users/{user_id}/memories ---------------------------------------
     @app.get(
         "/users/{user_id}/memories",
         response_model=MemoriesResponse,
@@ -421,7 +382,6 @@ def create_app() -> FastAPI:
         ]
         return MemoriesResponse(memories=items)
 
-    # ---- DELETE /sessions/{session_id} -----------------------------------
     @app.delete(
         "/sessions/{session_id}",
         status_code=status.HTTP_204_NO_CONTENT,
@@ -434,7 +394,6 @@ def create_app() -> FastAPI:
         await store.delete_session(session_id)
         return None
 
-    # ---- DELETE /users/{user_id} -----------------------------------------
     @app.delete(
         "/users/{user_id}",
         status_code=status.HTTP_204_NO_CONTENT,
