@@ -18,15 +18,15 @@
     "preference": 1.0
   },
   "active_memories": 61,
-  "superseded_memories": 7,
+  "superseded_memories": 6,
   "per_user_memory_counts": {
     "casey": {
-      "active": 27,
+      "active": 28,
       "superseded": 1
     },
     "morgan": {
-      "active": 27,
-      "superseded": 3
+      "active": 26,
+      "superseded": 2
     },
     "riley": {
       "active": 7,
@@ -140,7 +140,7 @@
       "id": "h18-tight-budget-rich-user",
       "axis": "budget-respected",
       "score": 1.0,
-      "note": "ok (~156 tok \u2264 400)"
+      "note": "ok (~150 tok \u2264 400)"
     },
     {
       "id": "h19-noise-cold-topic",

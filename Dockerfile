@@ -10,9 +10,13 @@ RUN pip install --no-cache-dir uv==0.5.11
 
 WORKDIR /app
 
-COPY pyproject.toml uv.lock* ./
+COPY pyproject.toml uv.lock ./
 
-RUN uv sync --no-dev --frozen 2>/dev/null || uv sync --no-dev
+# Always require the lockfile to match — rebuilding a Vercel-style preview
+# off an out-of-sync uv.lock should fail loudly rather than silently
+# resolving to different versions in production. If you're iterating on
+# deps locally, run `uv lock` to refresh before rebuilding.
+RUN uv sync --no-dev --frozen
 
 COPY src ./src
 

@@ -65,12 +65,15 @@ CREATE INDEX IF NOT EXISTS idx_mem_user_active ON memories(user_id, active, cate
 CREATE INDEX IF NOT EXISTS idx_mem_user_key    ON memories(user_id, category, key, active);
 CREATE INDEX IF NOT EXISTS idx_mem_session     ON memories(session_id);
 
--- FTS5 shadow tables (BM25). Triggers keep them in sync.
+-- FTS5 shadow over message content (used by /search and the recall FTS
+-- branch). We deliberately do NOT shadow memories — recall ranks
+-- structured memories on intent + token + cosine, and /search is the raw
+-- message-text endpoint, so a memories_fts table would just be an
+-- unused write tax on every upsert. If a future use case needs it (e.g.
+-- a /memories/search endpoint), bring it back with the same trigger
+-- pattern as below.
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     content, content='messages', content_rowid='rowid'
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
-    value, summary, category, content='memories', content_rowid='rowid'
 );
 
 CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
@@ -84,13 +87,10 @@ CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
     INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);
 END;
 
-CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
-    INSERT INTO memories_fts(rowid, value, summary, category) VALUES (new.rowid, new.value, new.summary, new.category);
-END;
-CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
-    INSERT INTO memories_fts(memories_fts, rowid, value, summary, category) VALUES('delete', old.rowid, old.value, old.summary, old.category);
-END;
-CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
-    INSERT INTO memories_fts(memories_fts, rowid, value, summary, category) VALUES('delete', old.rowid, old.value, old.summary, old.category);
-    INSERT INTO memories_fts(rowid, value, summary, category) VALUES (new.rowid, new.value, new.summary, new.category);
-END;
+-- Drop the previously-created memories_fts table and its triggers so
+-- existing DB volumes catch up to the simplified schema. Each statement
+-- is idempotent — safe to run on a fresh DB that never had them.
+DROP TRIGGER IF EXISTS memories_ai;
+DROP TRIGGER IF EXISTS memories_ad;
+DROP TRIGGER IF EXISTS memories_au;
+DROP TABLE IF EXISTS memories_fts;

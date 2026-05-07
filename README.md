@@ -100,58 +100,99 @@ See the brief §3 for the contract. Implemented exactly as specified.
 
 ## Extraction pipeline
 
-1. Persist `turns` row + N `messages` rows (FTS triggers fire).
-2. Optional embedding for new messages (skipped without API key).
-3. Rules pass — regex/templates for high-precision facts (location, employment,
-   pets, preferences, dietary, allergies, corrections, temporal markers).
-4. Optional LLM pass — `gpt-4o-mini` JSON mode, structured candidates with
-   `{type, category, key, value, summary, confidence, evidence_message_ids,
-   supersedes_hint}`. Code-fence-tolerant parsing.
-5. Consolidation — same `(user_id, category, key)` with same value → confirm
-   (bump confidence). Different value → INSERT new with `supersedes=old.id`,
-   set `old.active=0`. History is preserved, never deleted.
+1. Persist `turns` row + N `messages` rows (`messages_fts` triggers fire).
+2. Optional message embedding pass (skipped without an API key).
+3. Sentence-level filter — drop hypothetical, third-party-subject, and
+   pure-negation sentences before any rule fires. For mixed-negation
+   sentences ("I do not eat meat because I am vegetarian"), split on
+   clause boundaries and keep the non-negated clauses ("I am vegetarian").
+4. Rules pass — regex/templates for high-precision facts (location,
+   employment, pets, preferences, dietary, allergies, corrections,
+   temporal markers). Position-aware past detection so
+   "I used to work at Stripe, now I work at Notion" classifies Notion as
+   present, Stripe as previous.
+5. Optional LLM pass — `gpt-4o-mini` JSON mode, structured candidates with
+   `{type, category, key, value, summary, confidence,
+   evidence_message_indices}`. Code-fence-tolerant parsing.
+6. Consolidation — same `(user_id, category, key)` with same value
+   → confirm (bump confidence). Different value → INSERT new with
+   `supersedes=old.id`, set `old.active=0`. History is preserved, never
+   deleted. Anonymous (user_id=NULL) memories are scoped by session_id
+   so two anonymous sessions don't collide.
 
-What is intentionally not extracted: one-off plans, sarcasm, transient wishes,
-emotional outbursts. The LLM prompt explicitly says so.
+What is intentionally not extracted: one-off plans, sarcasm, transient
+wishes, emotional outbursts, hypotheticals, third-party-subject claims.
+Both the rule layer and the LLM prompt enforce this; the recall layer
+also drops messages whose surface text carries those markers.
 
 ## Recall strategy
 
 `/recall` returns a formatted context block under `max_tokens`. Pipeline:
 
-1. **Analyze** the query: detect intent (factual/temporal/preference/opinion/open),
-   pull entities, optionally decompose into sub-queries (multi-hop support).
-2. **Candidate gen** for the user_id (cross-session by default; see §"Cross-session"):
-   all active memories, memory FTS hits, message FTS hits, optional embedding rerank.
-3. **Score blend**:
-   - +3.0 active memory · +2.0 intent-category match · +1.5 FTS hit
-   - +1.5 × cosine · +1.0 same session · +0.5 recency
-   - −2.0 if superseded (kept anyway for temporal queries)
-   - +1.0 if candidate hits *all* sub-queries (multi-hop boost)
-4. **Threshold** at 1.5 → cold/off-topic queries return `{"context": "", "citations": []}`.
-5. **Assemble** under `max_tokens` with tiktoken (cl100k_base, 50-token buffer):
-   - `## Known facts about this user` — active memory bullets, supersession noted inline
-   - `## Past facts (superseded)` — only if the query asked for history
-   - `## Relevant from recent conversations` — top message snippets
+1. **Analyze** the query — meaningful tokens (length ≥3, not in the
+   stopword list, possessive-`'s` stripped, hyphen-split for multi-word
+   tokens), intent categories from a hint dictionary, history-intent
+   marker, and an `open_query` flag for "tell me everything"-style asks.
+2. **Candidate gen** for the user_id (cross-session by default for the
+   same user; session-scoped when user_id is NULL):
+   - All structured memories for that user (active + superseded).
+   - FTS hits over messages with the corrected-/hypothetical-/third-party
+     filter applied.
+3. **Score blend** per candidate (memory):
+   - +3.0 active memory IF intent or token or semantic hit (or open query).
+     Without any signal, the active bonus is zero — off-topic queries
+     drop below the floor.
+   - +2.0 intent-category match · +1.5 token hit
+   - +1.5 × cosine (when embeddings enabled) · +1.0 same session
+   - +0..0.5 recency boost (exp decay over 30 days)
+   - +0.5 × confidence
+   - Superseded memories require the same relevance signal AND a
+     history-intent query to surface; otherwise score = 0.
+4. **Threshold** at 1.5 → cold/off-topic queries return
+   `{"context": "", "citations": []}`.
+5. **Assemble** under `max_tokens` with tiktoken (cl100k_base, 50-token
+   buffer):
+   - `## Known facts about this user` — active memory bullets, with the
+     supersedes chain inlined as `(previously X)`.
+   - `## Past facts (superseded)` — only when `wants_history` is true.
+   - `## Relevant from recent conversations` — top message snippets,
+     timestamped from the user-supplied `turns.timestamp`, not the row's
+     ingestion time.
 6. **Citations** for every bullet → `{turn_id, score, snippet}`.
+
+`/recall` does NOT shadow the `memories` table in FTS — recall ranks
+structured memories on intent + token + cosine, and adding a
+`memories_fts` table would be unused write tax on every upsert.
 
 ### Priority under tight budget
 
-Order: active structured facts ▶ query-relevant memories ▶ supersession history (if
-asked) ▶ recent conversation snippets. The reasoning: the agent needs current truth
-about the user before it needs episodic recall. This is the design call the brief
-asks us to defend.
+Order: active structured facts ▶ query-relevant superseded facts (only
+when asked) ▶ recent conversation snippets. The reasoning: the agent
+needs current truth about the user before it needs history before it
+needs episodic recall. This is the design call the brief asks us to
+defend.
 
 ## Fact evolution
 
-Stripe → Notion (employment), NYC → Berlin (location), Vim → VS Code (preference)
-all produce a new active memory + the old one set `active=0` with `supersedes`
-chained. `/users/{user_id}/memories` exposes the full chain.
+Stripe → Notion (employment), NYC → Berlin (location), Vim → VS Code
+(preference) all produce a new active memory + the old one set
+`active=0` with `supersedes` chained. `/users/{user_id}/memories`
+exposes the full chain (`id`, `type`, `category`, `key`, `value`,
+`summary`, `confidence`, `source`, `source_session`, `source_turn`,
+`created_at`, `updated_at`, `supersedes`, `active`).
 
-**Opinion arcs** (the harder variant from the brief): when the LLM tags a candidate
-as `supersedes_hint=refines` rather than `contradicts`, both the old and new entries
-remain active and recall folds them into a single arc bullet
-(`"Opinion on TypeScript: love → mixed → contextual"`). This is partial — full arc
-detection on free-form text is hard and not the bar for a 2-day MVP.
+`DELETE /sessions/{id}` repairs the chain across the deletion: surviving
+rows whose `supersedes` pointed at a deleted row get **relinked** to the
+first surviving ancestor (so A→B→C with B deleted becomes C→A, not
+C→NULL), and active rows being deleted promote their closest surviving
+ancestor back to `active=1` so the user is never left with zero current
+facts in a slot.
+
+**Opinion arcs** ("love → mixed → contextual"): the data model carries
+`supersedes` chain pointers and the recall layer reads them, but a
+dedicated arc-folding renderer is deliberately out of scope. For now
+the most-recent active opinion wins; CHANGELOG entries v5/v9 document
+the gap and the deferred work.
 
 ## Cross-session scoping
 

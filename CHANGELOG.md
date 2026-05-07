@@ -815,3 +815,200 @@ this another rules-vs-LLM gap rather than a free pass. Honest.
 
 **Test count: 73 → 84.** All green; ruff clean. Smoke test still passes
 byte-for-byte against `make docker-up`.
+
+## v10 — Code-review fixes round 3 (concurrency leak, chain relink, clause-level negation, scoping)
+
+A third review pass found eight more issues. Fixed each, pinned each.
+
+**1. Embedding writes bypassed the transaction lock.** `_tx()` held the
+write lock for transactional writes, but `set_message_embedding` and
+`set_memory_embedding` did a bare `execute(...) + commit()` outside it.
+Concurrent `/turns` with embeddings on could commit a sibling task's
+open transaction. Fix: both helpers now go through `_tx()`. Pinned by
+a 20-thread `/turns` probe in
+`tests/test_v10_review_pins.py::test_concurrent_embedding_writes_do_not_interleave`.
+
+**2. Middle-link delete orphaned the chain.** For A → B → C:
+   - Pre-fix delete-B set C.supersedes = NULL. Subsequent delete-C left A
+     inactive forever (no chain to walk back through), leaving the user
+     with zero current facts.
+   - Post-fix `_repair_supersession_for_delete` **relinks** instead of
+     NULLing — for any surviving row whose `supersedes` is in the
+     deleting set, walk back through the deleting set to find the first
+     surviving ancestor and rewrite to that. So delete-B now leaves
+     C.supersedes = A, and a later delete-C correctly promotes A back to
+     active. Pinned by
+     `tests/test_delete_supersession.py::test_delete_middle_link_relinks_chain`.
+
+**3. Open-ended phrasings missed.** "Tell me about this user" worked,
+but "Tell me everything about this user" / "What do we remember about
+this user?" / "Give me the user profile" all returned empty because
+words like `everything`, `remember`, `profile`, `info` survived as
+meaningful tokens that didn't match any memory haystack. Two fixes:
+   - Expanded `_STOPWORDS` with open-query fillers (`everything`,
+     `anything`, `remember`, `recall`, `summary`, `info`, `profile`,
+     `give`, `show`, `list`, `describe`, `history`, `context`, etc.).
+   - Added `_OPEN_QUERY_PHRASE` and `_is_open_query` so phrases like
+     "tell me", "what do we know", "give me their profile" set
+     `open_query=True` even when remaining tokens don't match memories.
+
+   Pinned by four-phrase parametric in
+   `test_v10_review_pins.py::test_open_ended_recall_phrases_surface_memories`.
+
+**4. Clause-level negation.** v9's broadened negation regex was correct
+about catching "I am not allergic to peanuts", but it dropped *whole
+sentences* containing positive facts in their non-negated clauses:
+   - "I do not eat meat because I am vegetarian" → lost vegetarian fact.
+   - "I can't eat shellfish because I am allergic to shellfish" → lost
+     shellfish allergy.
+   - "I do not have a dog, but I have a cat named Pixel" → lost Pixel.
+
+   Fix: `_filter_eligible_sentences` now splits sentences on clause
+   boundaries (`,`, `;`, ` but `, ` however `, ` though `, ` yet `,
+   ` because `, ` since `, ` while `, ` although `, ` whereas `) and
+   keeps clauses that don't carry a negation marker. Pure-negation
+   sentences ("I do not have a dog") still drop completely. Pinned with
+   four parametric cases in `test_extract.py`.
+
+**5. ISO-8601 timestamp validation.** `timestamp` was typed `str` with
+no validator; `"timestamp": "not-a-date"` was accepted. Now a
+`@field_validator("timestamp")` parses with `datetime.fromisoformat`
+(handling trailing `Z`) and 422s on garbage. Pinned by
+`test_iso_timestamp_required`.
+
+**6. Recall snippets used ingestion time.** `messages.created_at` was
+the row insert time, not the user-supplied `timestamp` from `/turns`.
+For replayed historical conversations these diverge — the brief's
+example shows snippets like `[2025-03-10]`, which would always have
+read as today's date. `fts_messages` now JOINs `turns` and exposes
+`turn_timestamp`; recall renders that. Pinned by
+`test_recall_snippet_uses_turn_timestamp`.
+
+**7. Anonymous (`user_id=None`) memories scoped by `session_id`.** The
+upsert lookup keyed only on `(user_id, category, key)` — with
+`user_id IS NULL`, two anonymous sessions with the same content slot
+collided. Recall also only loaded structured memories when
+`user_id is not None`. Fix:
+   - `_find_active_for_upsert` adds `session_id IS ?` to the WHERE
+     clause when `user_id` is None.
+   - `MemoryStore.list_session_memories(session_id)` exists for
+     anonymous recall paths.
+   - `recall.recall(...)` falls back to the session-scoped list when
+     `user_id` is None.
+
+   Pinned by `test_anonymous_memories_do_not_collide_across_sessions`
+   (two anon sessions with different employers don't bleed).
+
+**8. `/users/{user_id}/memories` exposed more fields.** Added `category`,
+`summary`, `source`. The schema had them; only the response model was
+hiding them. Pinned by `test_memories_endpoint_exposes_category_summary_source`.
+
+**Eval after v10:**
+
+| fixture | rules-only | rules + Azure LLM |
+|---------|------------|-------------------|
+| easy (21 probes) | 100% | 100% |
+| hard (22 probes) | **75%** (+2.27 vs v9) | 88.64% |
+
+Hard rules-only **recovered the v9 regression** because clause-level
+negation re-admits "I am vegetarian" / "I am allergic to shellfish" /
+"I have a cat named Pixel" facts that v9 was incorrectly dropping when
+the surrounding sentence had a negation marker. Easy still 100%; LLM-on
+unchanged (the LLM was already capturing these via context).
+
+**Test count: 84 → 93** (+9). Ruff clean. Smoke test still passes.
+
+## v11 — Code-review fixes round 4 (search scope, docs/schema/test drift, polish)
+
+A fourth review pass found six real issues plus three low-priority polish
+items. All fixed and pinned.
+
+**1. `/search` could leak across users/sessions.** When both `user_id`
+and `session_id` were null, `search_messages` MATCH'd every message
+in the store. The brief is explicit about no cross-tenant bleed. Fix:
+`search_messages` returns `[]` immediately when neither scope is set.
+Pinned by behaviour test in the v11 review-pin test file.
+
+**2. Docker forwarded only the `MEMORY_AZURE_*` names.** `.env.example`
+documents the unprefixed `AZURE_OPENAI_ENDPOINT` /
+`AZURE_OPENAI_API_VERSION` (Pydantic settings reads either), but
+`docker-compose.yml` only mapped the prefixed forms — so a `.env` with
+`AZURE_OPENAI_ENDPOINT=...` resolved to nothing inside the container.
+Fix: `docker-compose.yml` now forwards both forms (prefixed and
+unprefixed) for `OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, and
+`AZURE_OPENAI_API_VERSION`.
+
+**3. README was stale on three reviewer-facing points.** Rewrote:
+   - Removed the `supersedes_hint` schema reference from the Extraction
+     pipeline (the field was deleted in v8).
+   - Removed the "opinion-arc folding" claim from Fact evolution
+     (the renderer was deferred; data model carries the chain but recall
+     surfaces only the most-recent active opinion). Documented the
+     deferral explicitly.
+   - Removed "memory FTS hits" from the Recall strategy candidate-gen
+     list (recall ranks structured memories on intent + token + cosine
+     and never queries `memories_fts`).
+   - Updated the score blend to match the v9 gate semantics (active
+     bonus only on relevance hit, superseded only with history-intent
+     AND relevance hit).
+   - Documented the v9 chain-relink semantics for `DELETE /sessions`.
+
+**4. Removed the dead `memories_fts` virtual table.** The schema
+created and trigger-maintained it but no source path queried it. That's
+write-amp on every memory upsert for nothing. Fix: dropped the table
++ triggers from `schema.sql`, with an idempotent
+`DROP TABLE IF EXISTS memories_fts` so existing volumes catch up. The
+table can come back if a `/memories/search` endpoint ever lands; same
+trigger pattern as `messages_fts`.
+
+**5. The "embedding concurrency" pin from v10 didn't actually exercise
+embeddings.** Without an API key, `app.py` skips the embedding path
+entirely, so the test was just stressing `/turns` (which the v9 pin
+already covered). Replaced with `test_concurrent_writes_with_embeddings_serialize`
+that:
+   - Mocks `OpenAIHelper.embed_batch` to return a stub `np.float32`
+     vector per text.
+   - Mocks `OpenAIHelper.chat_json` to return `{"candidates": []}`.
+   - Patches `embed_enabled` and `chat_enabled` to True.
+   - Runs 20 concurrent `/turns` and verifies at the SQLite level that
+     ≥20 messages and >0 memories actually have non-NULL `embedding`
+     blobs — only set via the path under the lock.
+
+**6. Self-eval is now part of `make test`.** The brief asks for tests
+to ingest fixture conversations and report a recall-quality metric.
+`fixtures/eval.py` does this but needed a running service. Added
+`tests/test_self_eval.py` which runs the same fixture against an
+in-process FastAPI `TestClient`:
+   - `test_easy_fixture_rules_only` — asserts 100% on the easy fixture.
+   - `test_hard_fixture_rules_only_above_floor` — asserts ≥70% on the
+     hard fixture (current: 75%).
+   - `test_hard_fixture_llm_on_above_floor` — asserts ≥85% with creds
+     set; auto-skips if no `OPENAI_API_KEY`. Default `make test` runs
+     it as a skip, so the suite stays creds-free for CI.
+
+**Low-priority polish.**
+
+  - `Dockerfile` no longer falls back from `--frozen` to unfrozen
+    resolution. A drifted `uv.lock` should fail loudly at build time,
+    not silently pin different deps in production. (`COPY uv.lock` is
+    now mandatory rather than `uv.lock*` glob.)
+  - `make smoke` propagates `MEMORY_AUTH_TOKEN` as a Bearer header when
+    set; an empty token still produces an unauthenticated request as
+    before.
+  - Swapped FastAPI's deprecated `HTTP_422_UNPROCESSABLE_ENTITY` /
+    `HTTP_413_REQUEST_ENTITY_TOO_LARGE` constants for the new
+    `_CONTENT` forms via `getattr` so the code works on both old and
+    new FastAPI without a hard pin.
+
+**Eval after v11** (no behavioural regression):
+
+| fixture | rules-only | rules + Azure LLM (v10 baseline) |
+|---------|------------|----------------------------------|
+| easy (21 probes) | 100% | 100% |
+| hard (22 probes) | 75% | 88.64% |
+
+**Test count: 93 → 97** (+4): three inline self-eval tests (one
+skipped without creds) plus the `/search` scope regression. Ruff clean.
+Smoke test still passes byte-for-byte. Repo-state verified after every
+fix — CHANGELOG numbers come from real `pytest` and `make eval` runs,
+not from intent.

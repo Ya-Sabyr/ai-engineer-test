@@ -585,20 +585,46 @@ def _clean_role(s: str | None) -> str | None:
 
 
 _SENT_SPLIT = re.compile(r"(?<=[\.\!\?])\s+|;\s+|\n+")
+# Sub-clause boundaries inside a sentence. We split on these only for
+# clauses that contain a negation marker — the goal is to KEEP the
+# positive clause ("I am vegetarian") even when its sibling is negative
+# ("I do not eat meat"). A plain comma is enough to separate them in
+# practice, plus the explicit conjunctions.
+_CLAUSE_SPLIT = re.compile(
+    r"\s*(?:,|;|\s+but\s+|\s+however\s+|\s+though\s+|\s+yet\s+|"
+    r"\s+because\s+|\s+since\s+|\s+while\s+|\s+although\s+|\s+whereas\s+)\s*",
+    _RX_FLAGS,
+)
+
+
+def _strip_negated_clauses(sentence: str) -> str:
+    """Sentence contains a negation. Split into clauses and keep only the
+    clauses that don't carry a negation marker. Examples:
+
+      "I do not eat meat because I am vegetarian"
+        → ["I am vegetarian"]
+
+      "I do not have a dog, but I have a cat named Pixel"
+        → ["I have a cat named Pixel"]
+
+      "I can't eat shellfish because I am allergic to shellfish"
+        → ["I am allergic to shellfish"]
+    """
+    clauses = _CLAUSE_SPLIT.split(sentence)
+    return " ".join(c.strip() for c in clauses if c.strip() and not _NEGATION.search(c))
 
 
 def _filter_eligible_sentences(text: str) -> list[str]:
-    """Split a message into sentences and drop the ones that should not feed
-    rule-based extraction:
+    """Split a message into sentences and apply per-sentence eligibility
+    for rule-based extraction:
 
-      - Hypotheticals / counterfactuals ("if I had a dog I'd name it Pepperoni")
-      - Strong negations ("I do not have a dog")
-      - Sentences that are explicitly about a third party
-        ("My friend Sarah just got an offer from Stripe")
+      - Hypotheticals / counterfactuals → drop the whole sentence.
+      - Third-party referent ("My friend Sarah just joined Stripe") → drop.
+      - Negation ("I do not eat meat because I am vegetarian") → drop only
+        the negated clause; the surviving clauses come back into play.
 
-    We keep the rest. The LLM extractor sees the full message — it has the
-    context to know "I just adopted a kitten named Mochi" is real even when
-    surrounded by hypothetical chatter. Rules don't, and they're greedy.
+    The LLM extractor sees the full message — it can read context across
+    clause boundaries that rules can't.
     """
     out: list[str] = []
     for s in _SENT_SPLIT.split(text):
@@ -607,9 +633,12 @@ def _filter_eligible_sentences(text: str) -> list[str]:
             continue
         if _HYPOTHETICAL.search(s):
             continue
-        if _NEGATION.search(s):
-            continue
         if _THIRD_PARTY_SUBJECT.search(s):
+            continue
+        if _NEGATION.search(s):
+            kept = _strip_negated_clauses(s)
+            if kept:
+                out.append(kept)
             continue
         out.append(s)
     return out

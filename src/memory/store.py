@@ -150,7 +150,9 @@ class MemoryStore:
         """
         now = _now_iso()
         async with self._tx():
-            existing = await self._find_active_for_upsert(user_id, category, key, value)
+            existing = await self._find_active_for_upsert(
+                user_id, session_id, category, key, value
+            )
 
             if existing is not None and existing["value"] == value:
                 # Confirm path — same fact stated again, bump confidence + timestamp.
@@ -198,18 +200,21 @@ class MemoryStore:
             return row
 
     async def set_message_embedding(self, message_id: str, blob: bytes) -> None:
-        await self.conn.execute(
-            "UPDATE messages SET embedding = ? WHERE id = ?",
-            (blob, message_id),
-        )
-        await self.conn.commit()
+        # Must go through _tx — a bare execute+commit on the shared
+        # connection would otherwise commit a sibling task's open
+        # transaction, breaking its atomicity.
+        async with self._tx():
+            await self.conn.execute(
+                "UPDATE messages SET embedding = ? WHERE id = ?",
+                (blob, message_id),
+            )
 
     async def set_memory_embedding(self, memory_id: str, blob: bytes) -> None:
-        await self.conn.execute(
-            "UPDATE memories SET embedding = ? WHERE id = ?",
-            (blob, memory_id),
-        )
-        await self.conn.commit()
+        async with self._tx():
+            await self.conn.execute(
+                "UPDATE memories SET embedding = ? WHERE id = ?",
+                (blob, memory_id),
+            )
 
     # ------------------------------------------------------------------ reads
 
@@ -240,6 +245,17 @@ class MemoryStore:
             rows = await cur.fetchall()
         return _rows_to_dicts(rows)
 
+    async def list_session_memories(self, session_id: str) -> list[dict[str, Any]]:
+        """Memories scoped to an anonymous (user_id IS NULL) session. Used by
+        recall when a request comes in with user_id=None."""
+        async with self.conn.execute(
+            "SELECT * FROM memories WHERE user_id IS NULL AND session_id IS ? "
+            "ORDER BY created_at ASC",
+            (session_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return _rows_to_dicts(rows)
+
     async def fts_messages(
         self,
         user_id: str | None,
@@ -249,21 +265,28 @@ class MemoryStore:
         session_id: str | None = None,
         cross_session: bool = True,
     ) -> list[dict[str, Any]]:
+        # JOIN turns so callers can show the user-supplied ISO timestamp on
+        # snippets instead of the row's ingestion `created_at`. For replayed
+        # historical conversations these can differ by months.
         q = _fts_sanitize(query)
         if not q:
             return []
         if user_id is not None and cross_session:
             sql = (
-                "SELECT m.*, bm25(messages_fts) AS rank "
+                "SELECT m.*, t.timestamp AS turn_timestamp, "
+                "       bm25(messages_fts) AS rank "
                 "FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid "
+                "JOIN turns t ON t.id = m.turn_id "
                 "WHERE messages_fts MATCH ? AND m.user_id = ? "
                 "ORDER BY rank ASC LIMIT ?"
             )
             params: tuple = (q, user_id, limit)
         elif session_id is not None:
             sql = (
-                "SELECT m.*, bm25(messages_fts) AS rank "
+                "SELECT m.*, t.timestamp AS turn_timestamp, "
+                "       bm25(messages_fts) AS rank "
                 "FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid "
+                "JOIN turns t ON t.id = m.turn_id "
                 "WHERE messages_fts MATCH ? AND m.session_id = ? "
                 "ORDER BY rank ASC LIMIT ?"
             )
@@ -282,7 +305,15 @@ class MemoryStore:
         session_id: str | None,
         limit: int,
     ) -> list[dict[str, Any]]:
-        """For /search — broader than recall, returns raw message hits."""
+        """For /search — broader than recall, returns raw message hits.
+
+        Refuses to scan cross-tenant: if neither `user_id` nor `session_id`
+        is provided we return [] rather than every message in the store.
+        The brief is explicit that cross-session bleed is only allowed for
+        the same user_id; a fully unscoped search would violate that.
+        """
+        if user_id is None and session_id is None:
+            return []
         q = _fts_sanitize(query)
         if not q:
             return []
@@ -344,66 +375,100 @@ class MemoryStore:
     ) -> None:
         """Pre-delete chain repair.
 
-        Two jobs:
+        Two jobs, both with the same chain-walk primitive (skip rows that
+        are also being deleted in this batch, follow `supersedes` until we
+        hit a survivor or NULL):
 
-          1. For each active memory being deleted, walk back through
-             `supersedes` (skipping any other memories that are also being
-             deleted in this batch) to find the first SURVIVING ancestor.
-             If one exists, mark it `active=1` so the user is not left
-             with no current fact in that (category, key) slot.
+          1. **Relink**, don't NULL. For every surviving row whose
+             `supersedes` points at one of the deleted rows, walk the
+             chain through the deleted rows to the first surviving
+             ancestor and rewrite `supersedes` to that. So for A → B → C
+             with B deleted, C ends up with `supersedes = A`. If C is
+             later deleted, the next call's walk lands on A and re-promotes
+             it to active. Without relink we'd lose chain context and a
+             subsequent delete would orphan the user.
 
-          2. NULL out any surviving row whose `supersedes` points at one
-             of the deleted memories. This is what `ON DELETE SET NULL`
-             would do; we do it explicitly so the behaviour is identical
-             on legacy DB files where the FK action wasn't yet declared.
+          2. **Promote** the closest surviving ancestor of each
+             *active* row being deleted, so the user is never left with
+             zero active facts in that (category, key) slot.
         """
         if not deleting:
             return
 
         by_id = {r["id"]: r for r in deleting}
+
+        async def _walk_to_survivor(start: str | None) -> str | None:
+            cursor = start
+            while cursor and cursor in by_id:
+                cursor = by_id[cursor].get("supersedes")
+            return cursor
+
         now = _now_iso()
 
+        # 1. Promote ancestors of active rows being deleted.
         for r in deleting:
             if not r["active"]:
                 continue
-            cursor = r.get("supersedes")
-            while cursor and cursor in by_id:
-                cursor = by_id[cursor].get("supersedes")
-            if cursor:
+            ancestor = await _walk_to_survivor(r.get("supersedes"))
+            if ancestor:
                 await self.conn.execute(
                     "UPDATE memories SET active = 1, updated_at = ? WHERE id = ?",
-                    (now, cursor),
+                    (now, ancestor),
                 )
 
+        # 2. Relink surviving rows whose `supersedes` is in the deleting
+        #    set — point them at the first surviving ancestor (or NULL if
+        #    the whole upstream chain is gone). This preserves chain
+        #    context for FUTURE deletions; without it, `A → B → C` then
+        #    delete-B would leave C orphaned, and a later delete-C would
+        #    leave A inactive with no record of the relationship.
         placeholders = ",".join("?" * len(by_id))
-        await self.conn.execute(
-            f"UPDATE memories SET supersedes = NULL, updated_at = ? "
-            f"WHERE supersedes IN ({placeholders})",
-            (now, *by_id.keys()),
-        )
+        async with self.conn.execute(
+            f"SELECT id, supersedes FROM memories WHERE supersedes IN ({placeholders})",
+            tuple(by_id.keys()),
+        ) as cur:
+            survivors = _rows_to_dicts(await cur.fetchall())
+        for s in survivors:
+            new_super = await _walk_to_survivor(s["supersedes"])
+            await self.conn.execute(
+                "UPDATE memories SET supersedes = ?, updated_at = ? WHERE id = ?",
+                (new_super, now, s["id"]),
+            )
 
     # ------------------------------------------------------------------ helpers
 
     async def _find_active_for_upsert(
         self,
         user_id: str | None,
+        session_id: str | None,
         category: str,
         key: str | None,
         value: str,
     ) -> dict[str, Any] | None:
+        # When user_id is NULL the memory is session-scoped — match must
+        # also constrain on session_id, otherwise two anonymous sessions
+        # collide on the same (category, key) slot. With user_id set the
+        # memory is user-scoped and visible across sessions.
+        if user_id is None:
+            scope_clause = "user_id IS NULL AND session_id IS ?"
+            scope_params: tuple = (session_id,)
+        else:
+            scope_clause = "user_id = ?"
+            scope_params = (user_id,)
+
         if key is not None:
             sql = (
-                "SELECT * FROM memories WHERE user_id IS ? AND category = ? AND key = ? "
+                f"SELECT * FROM memories WHERE {scope_clause} AND category = ? AND key = ? "
                 "AND active = 1 ORDER BY updated_at DESC LIMIT 1"
             )
-            params: tuple = (user_id, category, key)
+            params = (*scope_params, category, key)
         else:
-            # No key → only collide on exact value match within category.
             sql = (
-                "SELECT * FROM memories WHERE user_id IS ? AND category = ? AND key IS NULL "
-                "AND active = 1 AND value = ? ORDER BY updated_at DESC LIMIT 1"
+                f"SELECT * FROM memories WHERE {scope_clause} AND category = ? "
+                "AND key IS NULL AND active = 1 AND value = ? "
+                "ORDER BY updated_at DESC LIMIT 1"
             )
-            params = (user_id, category, value)
+            params = (*scope_params, category, value)
         async with self.conn.execute(sql, params) as cur:
             row = await cur.fetchone()
         return _row_to_dict(row)

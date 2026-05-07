@@ -96,10 +96,39 @@ _STOPWORDS = {
     "been", "being", "does", "have", "has", "had",
     "this", "that", "these", "those",
     "what", "where", "when", "why", "how", "who", "whom", "which",
-    "tell", "know", "about", "like", "just", "some", "many", "much", "more", "most",
+    "tell", "know", "knew", "about", "like", "just", "some", "many", "much", "more", "most",
     "user", "users", "person",
     "right", "exact", "exactly", "really",
+    # Open-query fillers — words that appear in "tell me everything about
+    # this user" / "what do we remember about this user" / "give me their
+    # info". These should not gate a relevance match against memory text.
+    "everything", "anything", "something", "nothing",
+    "remember", "recall", "summarize", "summary", "summarise",
+    "info", "infos", "information", "details", "detail", "profile",
+    "give", "show", "list", "describe", "history", "context",
 }
+
+
+# Patterns that mark the request as open-ended ("tell me what you know
+# about this user", "give me their profile") so the relevance gate doesn't
+# accidentally drop everything when the meaningful tokens don't match
+# any memory's haystack.
+_OPEN_QUERY_PHRASE = re.compile(
+    r"\b(tell\s+me|what\s+(?:do\s+(?:we|you)\s+)?(?:know|remember)|"
+    r"give\s+me|describe|list\s+(?:their|the\s+user'?s)|"
+    r"summari[sz]e|what(?:'s|\s+is)\s+(?:the\s+)?profile|"
+    r"who\s+is\s+(?:this|the)\s+user|everything\s+(?:about|on)\s+(?:this|the)\s+user)",
+    re.IGNORECASE,
+)
+
+
+def _is_open_query(query: str, q_tokens: set[str]) -> bool:
+    """True for 'dump what you know' style queries. We surface all relevant
+    memories instead of running them through the per-token relevance gate.
+    """
+    if not q_tokens:
+        return True
+    return bool(_OPEN_QUERY_PHRASE.search(query))
 
 
 def _meaningful_tokens(query: str) -> set[str]:
@@ -358,9 +387,11 @@ async def recall(
     intents = _detect_intents(query)
     q_tokens = _meaningful_tokens(query)
     wants_history = _wants_history(query)
-    # An "open query" has no meaningful tokens — e.g. "Tell me about this user."
-    # Stopword filtering is what makes this true; we surface all memories then.
-    open_query = not q_tokens
+    # An "open query" is one that asks for the user's profile/everything
+    # in general — either no meaningful tokens after stopword filtering, or
+    # a phrase like "tell me ... about this user". We surface all relevant
+    # memories instead of gating on per-token haystack hits.
+    open_query = _is_open_query(query, q_tokens)
 
     # Optional: query embedding once, reused everywhere.
     query_emb = None
@@ -371,9 +402,14 @@ async def recall(
             query_emb = None
 
     # ---- candidates --------------------------------------------------------
+    # When user_id is set, memories are user-scoped (cross-session). When
+    # user_id is None, fall back to session-scoped memories so anonymous
+    # sessions still see their own structured facts.
     all_memories: list[dict[str, Any]] = []
     if user_id is not None:
         all_memories = await store.list_memories(user_id)
+    elif session_id:
+        all_memories = await store.list_session_memories(session_id)
 
     history_index = _build_history_index(all_memories)
 
@@ -507,7 +543,11 @@ async def recall(
         used_section = _count_tokens(head)
         for h in fts_hits:
             snip = _snippet(h["content"])
-            ts = (h.get("created_at") or "")[:10]
+            # Prefer the user-supplied turn timestamp (ISO-8601 from /turns)
+            # over the ingestion timestamp on `messages.created_at` — they
+            # diverge for replayed historical conversations.
+            ts_raw = h.get("turn_timestamp") or h.get("created_at") or ""
+            ts = ts_raw[:10]
             line = f"- [{ts}] {snip}"
             cost = _count_tokens(line + "\n")
             if used + used_section + cost > budget:

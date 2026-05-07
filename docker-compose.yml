@@ -6,9 +6,17 @@ services:
       - "8080:8080"
     environment:
       MEMORY_DATABASE_PATH: /app/data/memory.db
+      # Both prefixed and unprefixed forms — settings.py reads either, but
+      # the container only sees what compose forwards. We accept both so
+      # `OPENAI_API_KEY=...` in the host shell or .env works without any
+      # MEMORY_ rename.
       MEMORY_OPENAI_API_KEY: ${MEMORY_OPENAI_API_KEY:-${OPENAI_API_KEY:-}}
-      MEMORY_AZURE_ENDPOINT: ${MEMORY_AZURE_ENDPOINT:-}
-      MEMORY_AZURE_API_VERSION: ${MEMORY_AZURE_API_VERSION:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MEMORY_AZURE_ENDPOINT: ${MEMORY_AZURE_ENDPOINT:-${AZURE_OPENAI_ENDPOINT:-}}
+      AZURE_OPENAI_ENDPOINT: ${AZURE_OPENAI_ENDPOINT:-}
+      MEMORY_AZURE_API_VERSION: ${MEMORY_AZURE_API_VERSION:-${AZURE_OPENAI_API_VERSION:-${OPENAI_API_VERSION:-}}}
+      AZURE_OPENAI_API_VERSION: ${AZURE_OPENAI_API_VERSION:-${OPENAI_API_VERSION:-}}
+      OPENAI_API_VERSION: ${OPENAI_API_VERSION:-}
       MEMORY_AUTH_TOKEN: ${MEMORY_AUTH_TOKEN:-}
       MEMORY_EXTRACTION_MODEL: ${MEMORY_EXTRACTION_MODEL:-gpt-4o-mini}
       MEMORY_EMBEDDING_MODEL: ${MEMORY_EMBEDDING_MODEL:-text-embedding-3-small}

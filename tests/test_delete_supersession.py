@@ -69,11 +69,41 @@ def test_delete_new_session_promotes_older_back_to_active(client):
     assert stripe["active"], "older memory must be re-promoted to active when its successor is deleted"
 
 
+def test_delete_middle_link_relinks_chain(client):
+    """A → B → C, then delete B. C must keep pointing back at A so a
+    later delete-C can promote A. The pre-fix behaviour was NULL-out,
+    which lost the chain and left A inactive forever after delete-C.
+    """
+    _post_turn(client, user_id="u-mid", session_id="sA", content="I work at Acme")
+    _post_turn(client, user_id="u-mid", session_id="sB", content="I just joined Boost")
+    _post_turn(client, user_id="u-mid", session_id="sC", content="I just joined Catalyst")
+
+    # Delete the middle link.
+    assert client.delete("/sessions/sB").status_code == 204
+
+    after_b = client.get("/users/u-mid/memories").json()["memories"]
+    a_row = next(m for m in after_b if m["value"] == "Acme")
+    c_row = next(m for m in after_b if m["value"] == "Catalyst")
+    # Active row C must now point back at A (relink), not NULL (orphan).
+    assert c_row["active"] is True
+    assert c_row["supersedes"] == a_row["id"], (
+        "deleting middle link must relink C → A, not orphan C"
+    )
+    assert a_row["active"] is False
+
+    # Now delete C; A must come back to active.
+    assert client.delete("/sessions/sC").status_code == 204
+    after_c = client.get("/users/u-mid/memories").json()["memories"]
+    survivors = [m for m in after_c if m["value"] == "Acme"]
+    assert len(survivors) == 1
+    assert survivors[0]["active"] is True, "A must be promoted active when C is deleted"
+
+
 def test_delete_user_walks_full_chain(client):
     """Three jobs in a row → delete the user → everything goes away cleanly."""
-    _post_turn(client, user_id="u3", session_id="s1", content="I work at A Corp.")
-    _post_turn(client, user_id="u3", session_id="s2", content="I just joined B Corp.")
-    _post_turn(client, user_id="u3", session_id="s3", content="I just joined C Corp.")
+    _post_turn(client, user_id="u3", session_id="s1", content="I work at Acme")
+    _post_turn(client, user_id="u3", session_id="s2", content="I just joined Boost")
+    _post_turn(client, user_id="u3", session_id="s3", content="I just joined Catalyst")
 
     r = client.delete("/users/u3")
     assert r.status_code == 204

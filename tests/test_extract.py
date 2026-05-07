@@ -151,6 +151,30 @@ def test_negation_does_not_break_positive_in_other_sentence():
     assert not _has(out, category="answer_style")
 
 
+def test_negation_is_clause_level_not_whole_sentence():
+    """Pre-fix the whole sentence was dropped if any negation marker
+    appeared. These three lost real positive facts. Post-fix, only the
+    negated clause is dropped.
+    """
+    out = _extract("I do not eat meat because I am vegetarian.")
+    assert _has(out, category="dietary", value="vegetarian")
+
+    out = _extract("I can't eat shellfish because I am allergic to shellfish.")
+    assert _has(out, category="allergy", value="shellfish")
+
+    out = _extract("I do not have a dog, but I have a cat named Pixel.")
+    assert _has(out, category="pet", key="name", value="Pixel")
+    assert _has(out, category="pet", key="species", value="cat")
+
+
+def test_pure_negation_still_drops_completely():
+    """Sanity: a sentence whose every clause is negative still emits no
+    memory."""
+    assert _extract("I do not have a dog.") == []
+    assert _extract("I am not allergic to peanuts.") == []
+    assert _extract("I do not prefer concise answers.") == []
+
+
 def test_dedup_within_turn():
     out = rule_extract(
         [

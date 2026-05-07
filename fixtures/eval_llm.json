@@ -16,11 +16,11 @@
     "budget-respected": 1.0,
     "paraphrase": 1.0
   },
-  "active_memories": 24,
+  "active_memories": 23,
   "superseded_memories": 5,
   "per_user_memory_counts": {
     "alex": {
-      "active": 17,
+      "active": 16,
       "superseded": 5
     },
     "jordan": {
@@ -121,7 +121,7 @@
       "id": "p15-budget-tight",
       "axis": "budget-respected",
       "score": 1.0,
-      "note": "ok (~72 tok \u2264 240)"
+      "note": "ok (~69 tok \u2264 240)"
     },
     {
       "id": "p16-paraphrased-employer",

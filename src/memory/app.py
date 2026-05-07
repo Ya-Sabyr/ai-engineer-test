@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Request, status
@@ -47,6 +48,18 @@ class TurnsRequest(BaseModel):
     def _at_least_one_with_content(cls, v: list[Message]) -> list[Message]:
         if not any((m.content or "").strip() for m in v):
             raise ValueError("at least one message must have non-empty content")
+        return v
+
+    @field_validator("timestamp")
+    @classmethod
+    def _validate_iso_8601(cls, v: str) -> str:
+        # Per the brief, timestamp is "ISO-8601 string". Reject anything that
+        # doesn't parse, and canonicalise the trailing Z (which datetime
+        # accepts via fromisoformat in 3.11+ but we tolerate explicitly).
+        try:
+            datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except (ValueError, TypeError) as e:
+            raise ValueError(f"timestamp must be ISO-8601: {e}") from e
         return v
 
 
@@ -99,9 +112,12 @@ class SearchResponse(BaseModel):
 class MemoryItem(BaseModel):
     id: str
     type: str
+    category: str
     key: str | None
     value: str
+    summary: str | None
     confidence: float
+    source: str
     source_session: str | None
     source_turn: str | None
     created_at: str
@@ -199,7 +215,10 @@ def create_app() -> FastAPI:
         # @field_validator); raw json.dumps would explode. jsonable_encoder
         # walks the structure and stringifies non-serialisable values.
         return JSONResponse(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=getattr(
+                status, "HTTP_422_UNPROCESSABLE_CONTENT",
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+            ),
             content={"detail": jsonable_encoder(exc.errors())},
         )
 
@@ -236,7 +255,10 @@ def create_app() -> FastAPI:
         )
         if total_chars > settings.max_request_chars:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=getattr(
+                    status, "HTTP_413_CONTENT_TOO_LARGE",
+                    status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                ),
                 detail="request body too large",
             )
 
@@ -385,9 +407,12 @@ def create_app() -> FastAPI:
             MemoryItem(
                 id=r["id"],
                 type=r["type"],
+                category=r["category"],
                 key=r["key"],
                 value=r["value"],
+                summary=r.get("summary"),
                 confidence=float(r["confidence"]),
+                source=r["source"],
                 source_session=r.get("source_session"),
                 source_turn=r.get("source_turn"),
                 created_at=r["created_at"],

@@ -50,22 +50,26 @@ docker-restart:
 docker-eval: docker-up
 	BASE_URL=http://localhost:8080 PYTHONPATH=src uv run python fixtures/eval.py
 
-# `make smoke` — brief §7 smoke test, byte-for-byte. Requires the service up at :8080.
+# `make smoke` — brief §7 smoke test, byte-for-byte. Requires the service
+# up at :8080. If MEMORY_AUTH_TOKEN is set in the environment, the bearer
+# header is propagated automatically.
+AUTH_HEADER := $(if $(MEMORY_AUTH_TOKEN),-H "Authorization: Bearer $(MEMORY_AUTH_TOKEN)",)
+
 smoke:
 	@echo "== /health =="
 	@curl -s http://localhost:8080/health | python -m json.tool
 	@echo "== POST /turns =="
 	@curl -s -X POST http://localhost:8080/turns \
-	  -H 'Content-Type: application/json' \
+	  -H 'Content-Type: application/json' $(AUTH_HEADER) \
 	  -d '{"session_id":"smoke-1","user_id":"user-1","messages":[{"role":"user","content":"I just moved to Berlin from NYC last month. Loving it so far."},{"role":"assistant","content":"That sounds exciting! Berlin is a great city. How are you settling in?"}],"timestamp":"2025-03-15T10:30:00Z","metadata":{}}' \
 	  | python -m json.tool
 	@echo "== POST /recall =="
 	@curl -s -X POST http://localhost:8080/recall \
-	  -H 'Content-Type: application/json' \
+	  -H 'Content-Type: application/json' $(AUTH_HEADER) \
 	  -d '{"query":"Where does this user live?","session_id":"smoke-2","user_id":"user-1","max_tokens":512}' \
 	  | python -m json.tool
 	@echo "== GET /users/user-1/memories =="
-	@curl -s http://localhost:8080/users/user-1/memories | python -m json.tool
+	@curl -s $(AUTH_HEADER) http://localhost:8080/users/user-1/memories | python -m json.tool
 
 clean:
 	rm -rf data .pytest_cache .ruff_cache __pycache__ src/memory/__pycache__ tests/__pycache__
